@@ -6,7 +6,7 @@
 export interface IApiEndpointSpec {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   path: string;
-  category: 'Tasks' | 'Members' | 'Webhooks' | 'System' | 'Projects';
+  category: 'Auth' | 'Tasks' | 'Members' | 'Webhooks' | 'System' | 'Projects';
   summary: string;
   description: string;
   headers?: { name: string; value: string; required?: boolean }[];
@@ -29,6 +29,56 @@ export const API_METADATA = {
 };
 
 export const API_ENDPOINTS: IApiEndpointSpec[] = [
+  // AUTH
+  {
+    method: 'POST',
+    path: '/api/v1/auth/login',
+    category: 'Auth',
+    summary: 'Login Akun Tim & Terbitkan Token HS256',
+    description:
+      'Memverifikasi username & password dengan scrypt + timingSafeEqual (rate limit 10 req/menit) dan mengembalikan Bearer token HS256.',
+    headers: [{ name: 'Content-Type', value: 'application/json', required: true }],
+    body: {
+      username: 'denoyey',
+      password: '••••••••',
+    },
+    exampleResponse: {
+      status: 200,
+      body: {
+        success: true,
+        token: '<hs256_bearer_token>',
+        user: { username: 'denoyey', name: 'Deni', role: 'lead' },
+        expiresIn: 28800,
+      },
+    },
+  },
+  {
+    method: 'GET',
+    path: '/api/v1/auth/me',
+    category: 'Auth',
+    summary: 'Verifikasi Sesi Pengguna Aktif',
+    description: 'Mengambil identitas pengguna terautentikasi dari Bearer token HS256.',
+    headers: [{ name: 'Authorization', value: 'Bearer <token>', required: true }],
+    exampleResponse: {
+      status: 200,
+      body: {
+        success: true,
+        user: { username: 'denoyey', name: 'Deni', role: 'lead' },
+      },
+    },
+  },
+  {
+    method: 'POST',
+    path: '/api/v1/auth/logout',
+    category: 'Auth',
+    summary: 'Logout Sesi Pengguna',
+    description: 'Mengakhiri sesi klien dan menghapus token otentikasi di sisi peramban.',
+    exampleResponse: {
+      status: 200,
+      body: { success: true, message: 'Logout berhasil.' },
+    },
+  },
+
   // TASKS
   {
     method: 'GET',

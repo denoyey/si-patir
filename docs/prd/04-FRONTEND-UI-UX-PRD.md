@@ -29,9 +29,10 @@ Frontend SI-PATIR secara tegas menolak tren desain generatif dangkal (*AI-genera
 | :--- | :--- | :--- | :--- |
 | **Primary Typography** | `Poppins, -apple-system, sans-serif` | Tipografi umum seluruh teks | Geometris, bersih, humanis |
 | **Mono Typography** | `JetBrains Mono, Fira Code, monospace` | Kode commit, task code, status log | Presisi teknis, tabular |
-| **Surface Dark** | `#090b10` | Latar belakang kanvas utama | Hitam industrial pekat, anti-glare |
-| **Surface Card** | `#11141e` | Latar kartu metrik, tabel, konsol log | Elevasi rendah, kontras presisi |
-| **Surface Header** | `#0d1017` | Latar bilah navigasi dan header panel | Pembeda section yang subtle |
+| **Surface Dark** | `bg-zinc-950` (`#09090b`) | Latar belakang kanvas utama (dark mode) | Netral zinc standar industri |
+| **Surface Card** | `bg-white` / `bg-zinc-900` | Latar kartu metrik, tabel, konsol log | Bersih, kontras tinggi, minim dekorasi |
+| **Surface Header** | `bg-white/95` / `bg-zinc-950/95` | Latar bilah navigasi | Simpel dan konsisten |
+| **Unified Team View** | Toggle `Tabel \| Grafik` | Kontribusi Tim & `ContributionChart` | Mengurangi kepadatan vertikal di dashboard |
 | **Border Subdued** | `#27272a` (`border-zinc-800`) | Garis tepi 1px di seluruh kartu & section | Rapi, jelas, konsisten |
 | **Border Radius Small**| `rounded-md` (6px) | Tombol, input teks, filter tabs, badge kode | Radius terkecil berstandar industri |
 | **Border Radius Large**| `rounded-lg` (8px) | Kartu metrik, kontainer tabel, konsol log | Radius terbesar berstandar industri |

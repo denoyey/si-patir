@@ -2,24 +2,28 @@ import { Request, Response } from 'express';
 import { Server as SocketServer } from 'socket.io';
 import { TaskRepository } from '../database/repositories/TaskRepository.js';
 import { MemberRepository } from '../database/repositories/MemberRepository.js';
+import { ProjectRepository } from '../database/repositories/ProjectRepository.js';
 import { GitHubIntegrationService } from '../services/GitHubIntegrationService.js';
 
 export class TaskController {
   private taskRepo: TaskRepository;
   private memberRepo: MemberRepository;
+  private projectRepo: ProjectRepository;
   private githubService: GitHubIntegrationService;
   private io?: SocketServer;
 
   constructor(io?: SocketServer) {
     this.taskRepo = new TaskRepository();
     this.memberRepo = new MemberRepository();
+    this.projectRepo = new ProjectRepository();
     this.githubService = new GitHubIntegrationService();
     this.io = io;
   }
 
   public getAllTasks = async (req: Request, res: Response): Promise<void> => {
     try {
-      const tasks = await this.taskRepo.findAll();
+      const projectId = await this.projectRepo.resolveProjectId(req.query.projectId);
+      const tasks = await this.taskRepo.findAll(projectId);
       res.status(200).json(tasks);
     } catch {
       res.status(500).json({ success: false, error: 'Failed to retrieve tasks' });
@@ -30,10 +34,11 @@ export class TaskController {
     try {
       const idParam = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
       const numId = parseInt(idParam, 10);
+      const projectId = await this.projectRepo.resolveProjectId(req.query.projectId);
 
       const task = !isNaN(numId)
         ? await this.taskRepo.findById(numId)
-        : await this.taskRepo.findByCode(idParam);
+        : await this.taskRepo.findByCode(idParam, projectId);
 
       if (!task) {
         res.status(404).json({ success: false, error: `Kartu tugas "${idParam}" tidak ditemukan.` });
@@ -48,16 +53,28 @@ export class TaskController {
 
   public createTask = async (req: Request, res: Response): Promise<void> => {
     try {
-      const { taskCode, title, assignee = 'denoyey', status = 'In Progress' } = req.body;
+      const actorHeader = req.headers['x-actor-user'];
+      const actor = req.authUser?.username || (Array.isArray(actorHeader) ? actorHeader[0] : (actorHeader || req.body.actor));
+      if (actor && String(actor).toLowerCase().trim() !== 'denoyey') {
+        res.status(403).json({
+          success: false,
+          error: `Akses ditolak: Anda aktif sebagai @${actor}. Hanya Tech Lead (@denoyey) yang berhak menambahkan tugas baru.`,
+        });
+        return;
+      }
+
+      const { taskCode, title, assignee = 'denoyey', status = 'In Progress', projectId: rawProjectId } = req.body;
       if (!taskCode || !title) {
         res.status(400).json({ success: false, error: 'Kode tugas dan judul wajib diisi' });
         return;
       }
-      const task = await this.taskRepo.createTask(taskCode, title, assignee, status);
+      const projectId = await this.projectRepo.resolveProjectId(rawProjectId ?? req.query.projectId);
+      const task = await this.taskRepo.createTask(taskCode, title, assignee, status, projectId);
 
       if (this.io) {
         this.io.emit('activity_update', {
           type: 'TASK_CREATED',
+          projectId,
           taskCode,
           title,
           assignee,
@@ -75,7 +92,7 @@ export class TaskController {
       const idParam = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
       const { title, assignee, status } = req.body;
       const actorHeader = req.headers['x-actor-user'];
-      const actor = Array.isArray(actorHeader) ? actorHeader[0] : (actorHeader || req.body.actor);
+      const actor = req.authUser?.username || (Array.isArray(actorHeader) ? actorHeader[0] : (actorHeader || req.body.actor));
 
       const numId = parseInt(idParam, 10);
       const existingTask = !isNaN(numId)
@@ -141,7 +158,7 @@ export class TaskController {
       const idParam = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
       const { status } = req.body;
       const actorHeader = req.headers['x-actor-user'];
-      const actor = Array.isArray(actorHeader) ? actorHeader[0] : (actorHeader || req.body.actor);
+      const actor = req.authUser?.username || (Array.isArray(actorHeader) ? actorHeader[0] : (actorHeader || req.body.actor));
 
       if (!status || !['To Do', 'In Progress', 'Done'].includes(status)) {
         res.status(400).json({
@@ -204,7 +221,7 @@ export class TaskController {
       const idParam = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
       const id = parseInt(idParam, 10);
       const actorHeader = req.headers['x-actor-user'];
-      const actor = Array.isArray(actorHeader) ? actorHeader[0] : (actorHeader || req.body.actor);
+      const actor = req.authUser?.username || (Array.isArray(actorHeader) ? actorHeader[0] : (actorHeader || req.body.actor));
 
       const existingTask = await this.taskRepo.findById(id);
       if (existingTask && actor && existingTask.assignee) {
@@ -231,16 +248,18 @@ export class TaskController {
 
   public syncFromGitHubIssues = async (req: Request, res: Response): Promise<void> => {
     try {
-      const issues = await this.githubService.fetchIssues();
+      const projectId = await this.projectRepo.resolveProjectId(req.body?.projectId ?? req.query?.projectId);
+      const project = await this.projectRepo.findById(projectId);
+      const issues = await this.githubService.fetchIssues(project?.github_repo);
       let count = 0;
       for (const issue of issues) {
         const code = `ISSUE-${issue.number}`;
         const status = issue.state === 'closed' ? 'Done' : 'In Progress';
         const sanitizedTitle = (issue.title || '').replace(/trello/gi, 'task engine');
-        await this.taskRepo.createTask(code, sanitizedTitle, issue.user?.login || 'contributor', status);
+        await this.taskRepo.createTask(code, sanitizedTitle, issue.user?.login || 'contributor', status, projectId);
         count++;
       }
-      const tasks = await this.taskRepo.findAll();
+      const tasks = await this.taskRepo.findAll(projectId);
       res.status(200).json({
         success: true,
         message: `Berhasil sinkronisasi ${count} issue dari GitHub`,

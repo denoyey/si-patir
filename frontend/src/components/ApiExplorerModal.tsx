@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import axios from 'axios';
 import {
   X,
-  Code2,
   Play,
   Copy,
   Check,
@@ -22,13 +21,33 @@ interface EndpointItem {
   id: string;
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   path: string;
-  category: 'Tasks' | 'Members' | 'Webhooks' | 'System';
+  category: 'Auth' | 'Tasks' | 'Members' | 'Webhooks' | 'System';
   summary: string;
   description: string;
   defaultPayload?: any;
 }
 
 const ENDPOINTS: EndpointItem[] = [
+  {
+    id: 'auth-login',
+    method: 'POST',
+    path: '/api/v1/auth/login',
+    category: 'Auth',
+    summary: 'Login & Dapatkan Bearer Token (HS256)',
+    description: 'Autentikasi username & password (scrypt + timingSafeEqual, rate limit 10 req/menit).',
+    defaultPayload: {
+      username: 'denoyey',
+      password: 'sipatir123',
+    },
+  },
+  {
+    id: 'auth-me',
+    method: 'GET',
+    path: '/api/v1/auth/me',
+    category: 'Auth',
+    summary: 'Cek Profil Sesi Aktif',
+    description: 'Memverifikasi Bearer token aktif dan mengembalikan identitas & role pengguna.',
+  },
   {
     id: 'get-tasks',
     method: 'GET',
@@ -194,41 +213,37 @@ export function ApiExplorerModal({ isOpen, onClose }: ApiExplorerModalProps) {
     >
       <div
         data-lenis-prevent
-        className="bg-white dark:bg-[#0f131d] border border-zinc-200 dark:border-zinc-800 rounded-lg w-full max-w-4xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden overscroll-contain"
+        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg w-full max-w-4xl shadow-xl flex flex-col max-h-[92vh] overflow-hidden overscroll-contain"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3 bg-zinc-50 dark:bg-[#121624] shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="p-1.5 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-              <Code2 className="w-4 h-4" />
+        <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3 bg-zinc-50/70 dark:bg-zinc-900/50 shrink-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">REST API &amp; Webhooks</h3>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+                v1.2.0
+              </span>
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-bold text-zinc-950 dark:text-white">SI-PATIR REST API &amp; Webhooks</h3>
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-md bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                  v1.2.0
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                Katalog endpoint terstandarisasi untuk monitoring tugas, integrasi Discord, &amp; GitHub
-              </p>
-            </div>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+              Uji endpoint REST API, autentikasi, dan webhook secara langsung
+            </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <Link
               to="/docs"
               onClick={onClose}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800 text-xs font-semibold transition cursor-pointer"
-              title="Buka Portal Dokumentasi Lengkap & Lab Keamanan di /docs"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 text-xs font-medium transition cursor-pointer"
+              title="Buka Portal Dokumentasi Lengkap di /docs"
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>Dokumentasi Lengkap (/docs)</span>
+              <ShieldCheck className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+              <span className="hidden sm:inline">Buka /docs</span>
             </Link>
             <button
               type="button"
               onClick={onClose}
               className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+              aria-label="Tutup modal"
             >
               <X className="w-4 h-4" />
             </button>
@@ -236,30 +251,30 @@ export function ApiExplorerModal({ isOpen, onClose }: ApiExplorerModalProps) {
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex items-center gap-2 px-5 pt-3 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0f131d] shrink-0">
+        <div className="flex items-center gap-4 px-5 pt-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shrink-0">
           <button
             type="button"
             onClick={() => setActiveTab('endpoints')}
-            className={`pb-2 text-xs font-semibold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
+            className={`pb-2.5 text-xs font-medium border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
               activeTab === 'endpoints'
-                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                ? 'border-zinc-900 dark:border-white text-zinc-950 dark:text-white'
                 : 'border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>Katalog Endpoint &amp; Playground</span>
+            <span>Playground API</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('webhook')}
-            className={`pb-2 text-xs font-semibold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
+            className={`pb-2.5 text-xs font-medium border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
               activeTab === 'webhook'
-                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                ? 'border-zinc-900 dark:border-white text-zinc-950 dark:text-white'
                 : 'border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
             }`}
           >
             <Shield className="w-3.5 h-3.5" />
-            <span>Panduan Webhook GitHub</span>
+            <span>Panduan Webhook</span>
           </button>
         </div>
 
@@ -269,19 +284,19 @@ export function ApiExplorerModal({ isOpen, onClose }: ApiExplorerModalProps) {
             <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
               {/* Left Column: Endpoint List */}
               <div className="md:col-span-5 space-y-1.5 max-h-[500px] overflow-y-auto pr-1">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-400 dark:text-zinc-500 px-1 mb-1">
-                  Pilih Endpoint ({ENDPOINTS.length})
+                <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 px-1 mb-1">
+                  Endpoint ({ENDPOINTS.length})
                 </div>
                 {ENDPOINTS.map((ep) => {
                   const isSelected = selectedEndpoint.id === ep.id;
                   const methodColor =
                     ep.method === 'GET'
-                      ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : ep.method === 'POST'
-                      ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10 border-blue-500/20'
+                      ? 'text-blue-700 dark:text-blue-400'
                       : ep.method === 'PATCH'
-                      ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/20'
-                      : 'text-red-600 dark:text-red-400 bg-red-500/10 border-red-500/20';
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-red-700 dark:text-red-400';
 
                   return (
                     <button
@@ -290,15 +305,15 @@ export function ApiExplorerModal({ isOpen, onClose }: ApiExplorerModalProps) {
                       onClick={() => handleSelectEndpoint(ep)}
                       className={`w-full text-left p-2.5 rounded-md border transition cursor-pointer flex items-start gap-2 ${
                         isSelected
-                          ? 'bg-blue-50/80 dark:bg-blue-950/30 border-blue-500/40 shadow-xs'
-                          : 'bg-white dark:bg-[#121624] border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
+                          ? 'bg-zinc-100/80 dark:bg-zinc-800/80 border-zinc-300 dark:border-zinc-700'
+                          : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800/40'
                       }`}
                     >
-                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md border shrink-0 ${methodColor}`}>
+                      <span className={`text-[10px] font-mono font-semibold w-10 shrink-0 pt-0.5 ${methodColor}`}>
                         {ep.method}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-mono font-medium text-zinc-900 dark:text-zinc-200 truncate">
+                        <div className="text-xs font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate">
                           {ep.path}
                         </div>
                         <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
@@ -311,21 +326,21 @@ export function ApiExplorerModal({ isOpen, onClose }: ApiExplorerModalProps) {
               </div>
 
               {/* Right Column: Playground / Tester */}
-              <div className="md:col-span-7 bg-zinc-50 dark:bg-[#131726] border border-zinc-200 dark:border-zinc-800 rounded-lg p-4 flex flex-col justify-between">
+              <div className="md:col-span-7 bg-zinc-50/70 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg p-4 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-zinc-800">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-xs font-mono font-semibold text-zinc-500 dark:text-zinc-400 shrink-0">
                         {selectedEndpoint.method}
                       </span>
-                      <span className="text-xs font-mono text-zinc-900 dark:text-zinc-100 font-semibold break-all">
+                      <span className="text-xs font-mono text-zinc-950 dark:text-white font-semibold truncate">
                         {selectedEndpoint.path}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={copyCurl}
-                      className="px-2 py-1 rounded-md bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-[11px] text-zinc-600 dark:text-zinc-300 flex items-center gap-1 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
+                      className="px-2 py-1 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-600 dark:text-zinc-300 flex items-center gap-1 hover:text-zinc-950 dark:hover:text-white transition cursor-pointer shrink-0"
                       title="Salin perintah cURL"
                     >
                       {hasCopied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
@@ -346,10 +361,10 @@ export function ApiExplorerModal({ isOpen, onClose }: ApiExplorerModalProps) {
                       <textarea
                         id="api-payload-editor"
                         name="api_payload"
-                        rows={3}
+                        rows={4}
                         value={payloadText}
                         onChange={(e) => setPayloadText(e.target.value)}
-                        className="w-full font-mono text-xs p-2.5 rounded-md bg-white dark:bg-[#0a0d14] border border-zinc-300 dark:border-zinc-800 text-zinc-900 dark:text-zinc-200 focus:outline-hidden focus:border-blue-500 transition"
+                        className="w-full font-mono text-xs p-2.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-200 focus:outline-hidden focus:border-zinc-400 dark:focus:border-zinc-600 transition"
                       />
                     </div>
                   )}
@@ -360,17 +375,17 @@ export function ApiExplorerModal({ isOpen, onClose }: ApiExplorerModalProps) {
                       type="button"
                       disabled={isLoading}
                       onClick={handleExecute}
-                      className="w-full h-8.5 px-3 rounded-md bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white active:scale-95 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50 shadow-xs"
+                      className="w-full h-9 px-3 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 active:scale-95 text-xs font-medium flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                     >
                       {isLoading ? (
                         <>
-                          <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                          <div className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin" />
                           <span>Memanggil API...</span>
                         </>
                       ) : (
                         <>
                           <Play className="w-3.5 h-3.5 fill-current" />
-                          <span>Kirim Request API Sekarang</span>
+                          <span>Kirim Request</span>
                         </>
                       )}
                     </button>
@@ -378,10 +393,10 @@ export function ApiExplorerModal({ isOpen, onClose }: ApiExplorerModalProps) {
 
                   {/* Response Result Display */}
                   {responseResult && (
-                    <div className="mt-4 border border-zinc-200 dark:border-zinc-800 rounded-md overflow-hidden bg-white dark:bg-[#0a0d14]">
-                      <div className="px-3 py-1.5 bg-zinc-100 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-[11px] font-mono">
+                    <div className="mt-4 border border-zinc-200 dark:border-zinc-800 rounded-md overflow-hidden bg-white dark:bg-zinc-900">
+                      <div className="px-3 py-1.5 bg-zinc-100/70 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-[11px] font-mono">
                         <span
-                          className={`font-bold ${
+                          className={`font-semibold ${
                             responseResult.status >= 200 && responseResult.status < 300
                               ? 'text-emerald-600 dark:text-emerald-400'
                               : 'text-red-500'
@@ -391,7 +406,7 @@ export function ApiExplorerModal({ isOpen, onClose }: ApiExplorerModalProps) {
                         </span>
                         <span className="text-zinc-400">{responseResult.duration}ms</span>
                       </div>
-                      <pre className="p-3 text-[11px] font-mono text-emerald-600 dark:text-emerald-400 overflow-x-auto max-h-48 leading-relaxed">
+                      <pre className="p-3 text-[11px] font-mono text-zinc-800 dark:text-zinc-200 overflow-x-auto max-h-48 leading-relaxed">
                         {JSON.stringify(responseResult.data, null, 2)}
                       </pre>
                     </div>

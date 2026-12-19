@@ -3,6 +3,15 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import cors from 'cors';
 import { EnvironmentConfig } from '../config/EnvironmentConfig.js';
+import { AuthService, AuthUser } from '../services/AuthService.js';
+
+declare global {
+  namespace Express {
+    interface Request {
+      authUser?: AuthUser;
+    }
+  }
+}
 
 export class SecurityMiddleware {
   private static config = EnvironmentConfig.getInstance();
@@ -58,6 +67,63 @@ export class SecurityMiddleware {
   }
 
   /**
+   * Rate Limiter Ketat untuk Login Endpoint: 10 percobaan per menit per IP (Anti Brute-Force)
+   */
+  public static authRateLimiter() {
+    return rateLimit({
+      windowMs: 60 * 1000,
+      max: 10,
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: {
+        success: false,
+        error: 'Terlalu banyak percobaan login. Silakan tunggu 1 menit.',
+      },
+    });
+  }
+
+  /**
+   * Middleware Autentikasi Bearer Token (HS256 + Timing-Safe)
+   */
+  public static requireAuth(req: Request, res: Response, next: NextFunction): void {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({
+        success: false,
+        error: 'Autentikasi diperlukan. Silakan login terlebih dahulu.',
+      });
+      return;
+    }
+
+    const token = authHeader.slice(7).trim();
+    const user = AuthService.getInstance().verifyToken(token);
+    if (!user) {
+      res.status(401).json({
+        success: false,
+        error: 'Sesi tidak valid atau sudah kedaluwarsa. Silakan login ulang.',
+      });
+      return;
+    }
+
+    req.authUser = user;
+    next();
+  }
+
+  /**
+   * Middleware Otorisasi Khusus Tech Lead
+   */
+  public static requireTechLead(req: Request, res: Response, next: NextFunction): void {
+    if (!req.authUser || req.authUser.role !== 'lead') {
+      res.status(403).json({
+        success: false,
+        error: 'Akses ditolak: Hanya Tech Lead (@denoyey) yang berhak melakukan aksi ini.',
+      });
+      return;
+    }
+    next();
+  }
+
+  /**
    * Strict CORS Policy
    */
   public static configureCors() {
@@ -70,8 +136,8 @@ export class SecurityMiddleware {
         }
         return callback(new Error('CORS Policy: Origin not allowed'));
       },
-      methods: ['GET', 'POST', 'PUT'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Hub-Signature-256'],
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Hub-Signature-256', 'X-Actor-User'],
       credentials: true,
     });
   }

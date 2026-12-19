@@ -23,8 +23,6 @@ import {
   Radio,
   FileCode,
   Workflow,
-  ListChecks,
-  BookOpen,
 } from 'lucide-react';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { UmlViewer } from '../components/UmlViewer';
@@ -36,7 +34,7 @@ interface EndpointDoc {
   id: string;
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   path: string;
-  category: 'Tasks' | 'Webhooks' | 'Members' | 'Projects' | 'System';
+  category: 'Auth' | 'Tasks' | 'Webhooks' | 'Members' | 'Projects' | 'System';
   summary: string;
   description: string;
   headers?: { name: string; value: string; required?: boolean }[];
@@ -46,6 +44,54 @@ interface EndpointDoc {
 }
 
 const ENDPOINTS_DATA: EndpointDoc[] = [
+  // Auth
+  {
+    id: 'auth-login',
+    method: 'POST',
+    path: '/api/v1/auth/login',
+    category: 'Auth',
+    summary: 'Login Akun Tim & Dapatkan Bearer Token (HS256)',
+    description:
+      'Memverifikasi username dan password dengan scrypt + timingSafeEqual (dilindungi rate limit 10 percobaan/menit) lalu menerbitkan token sesi HS256.',
+    headers: [{ name: 'Content-Type', value: 'application/json', required: true }],
+    defaultBody: {
+      username: 'denoyey',
+      password: 'sipatir123',
+    },
+    exampleResponse: {
+      success: true,
+      token: '<hs256_bearer_token>',
+      user: { username: 'denoyey', name: 'Deni', role: 'lead' },
+      expiresIn: 28800,
+    },
+  },
+  {
+    id: 'auth-me',
+    method: 'GET',
+    path: '/api/v1/auth/me',
+    category: 'Auth',
+    summary: 'Verifikasi Token & Ambil Profil Sesi Aktif',
+    description:
+      'Memvalidasi header Authorization Bearer token dan mengembalikan username, nama, serta role (lead/member).',
+    headers: [{ name: 'Authorization', value: 'Bearer <token>', required: true }],
+    exampleResponse: {
+      success: true,
+      user: { username: 'denoyey', name: 'Deni', role: 'lead' },
+    },
+  },
+  {
+    id: 'auth-logout',
+    method: 'POST',
+    path: '/api/v1/auth/logout',
+    category: 'Auth',
+    summary: 'Logout Sesi Pengguna',
+    description: 'Mengakhiri sesi aktif dan membersihkan token di sisi klien.',
+    exampleResponse: {
+      success: true,
+      message: 'Logout berhasil.',
+    },
+  },
+
   // Webhooks
   {
     id: 'gh-webhook',
@@ -86,7 +132,10 @@ const ENDPOINTS_DATA: EndpointDoc[] = [
     summary: 'Simulasi Commit Langsung dari Web',
     description:
       'Menguji alur integrasi commit secara langsung dari peramban tanpa perlu membuka terminal laptop. Memperbarui status tugas, database, dan Discord.',
-    headers: [{ name: 'Content-Type', value: 'application/json', required: true }],
+    headers: [
+      { name: 'Content-Type', value: 'application/json', required: true },
+      { name: 'Authorization', value: 'Bearer <token>', required: true },
+    ],
     defaultBody: {
       developer: 'denoyey',
       message: 'feat(core): update task status [done #TASK-02]',
@@ -156,7 +205,10 @@ const ENDPOINTS_DATA: EndpointDoc[] = [
     summary: 'Mengubah Status Pengerjaan Tugas',
     description:
       'Memperbarui status tugas secara manual melalui REST API ke salah satu dari tiga status: To Do, In Progress, atau Done.',
-    headers: [{ name: 'Content-Type', value: 'application/json', required: true }],
+    headers: [
+      { name: 'Content-Type', value: 'application/json', required: true },
+      { name: 'Authorization', value: 'Bearer <token>', required: true },
+    ],
     defaultBody: {
       status: 'Done',
     },
@@ -173,7 +225,10 @@ const ENDPOINTS_DATA: EndpointDoc[] = [
     summary: 'Menambahkan Kartu Tugas Baru',
     description:
       'Membuat catatan tugas baru ke dalam database proyek lengkap dengan kode unik, judul, penanggung jawab, dan status awal.',
-    headers: [{ name: 'Content-Type', value: 'application/json', required: true }],
+    headers: [
+      { name: 'Content-Type', value: 'application/json', required: true },
+      { name: 'Authorization', value: 'Bearer <token>', required: true },
+    ],
     defaultBody: {
       taskCode: 'TASK-06',
       title: 'Optimalisasi Kueri Database',
@@ -274,7 +329,10 @@ const ENDPOINTS_DATA: EndpointDoc[] = [
     summary: 'Uji Validasi Kriptografi HMAC SHA-256',
     description:
       'Menghitung kode hash HMAC SHA-256 dari data payload lalu membandingkannya menggunakan buffer konstan waktu (anti-timing attack).',
-    headers: [{ name: 'Content-Type', value: 'application/json', required: true }],
+    headers: [
+      { name: 'Content-Type', value: 'application/json', required: true },
+      { name: 'Authorization', value: 'Bearer <token>', required: true },
+    ],
     defaultBody: {
       payload: { event: 'push', commit: 'fix bug [done #TASK-02]' },
       signature: '',
@@ -421,22 +479,6 @@ export function DocumentationPage() {
   // Security live status
   const [securityStatus, setSecurityStatus] = useState<any>(null);
 
-  // HMAC Lab
-  const [hmacPayload] = useState('{"event":"push","ref":"refs/heads/main","message":"fix [done #TASK-02]"}');
-  const [hmacSecret] = useState('sipatir_secret_123');
-  const [hmacSignature, setHmacSignature] = useState('');
-  const [hmacSimResult, setHmacSimResult] = useState<any>(null);
-  const [hmacLoading, setHmacLoading] = useState(false);
-
-  // Rate limit flood
-  const [isRateTesting, setIsRateTesting] = useState(false);
-  const [rateLimitLogs, setRateLimitLogs] = useState<{ reqId: number; status: number; text: string }[]>([]);
-
-  // SQLi Lab
-  const [sqliInput, setSqliInput] = useState("' OR '1'='1");
-  const [sqliLoading, setSqliLoading] = useState(false);
-  const [sqliResult, setSqliResult] = useState<any>(null);
-
   // QA Interactive Checklist State
   const [checkedQaTests, setCheckedQaTests] = useState<string[]>(() => {
     try {
@@ -535,139 +577,26 @@ export function DocumentationPage() {
     }
   };
 
-  const handleTestHmac = async (scenario: 'valid' | 'spoofed') => {
-    setHmacLoading(true);
-    setHmacSimResult(null);
-
-    try {
-      let sigToSend = '';
-      if (scenario === 'valid') {
-        const calcRes = await axios.post('/api/v1/system/security/verify-hmac', {
-          payload: JSON.parse(hmacPayload),
-          signature: '',
-          customSecret: hmacSecret,
-        });
-        sigToSend = calcRes.data.computedDigest;
-        setHmacSignature(sigToSend);
-      } else {
-        sigToSend = 'sha256=9999999999999999999999999999999999999999999999999999999999999999';
-        setHmacSignature(sigToSend);
-      }
-
-      const verifyRes = await axios.post('/api/v1/system/security/verify-hmac', {
-        payload: JSON.parse(hmacPayload),
-        signature: sigToSend,
-        customSecret: hmacSecret,
-      });
-
-      setHmacSimResult({
-        scenario,
-        response: verifyRes.data,
-        status: verifyRes.data.valid ? 200 : 401,
-      });
-    } catch (err: any) {
-      setHmacSimResult({
-        scenario,
-        response: err.response?.data || { error: err.message },
-        status: err.response?.status || 500,
-      });
-    } finally {
-      setHmacLoading(false);
-    }
-  };
-
-  const handleTestRateLimiter = async () => {
-    if (isRateTesting) return;
-    setIsRateTesting(true);
-    setRateLimitLogs([]);
-
-    const totalRequests = 35;
-    const newLogs: { reqId: number; status: number; text: string }[] = [];
-
-    for (let i = 1; i <= totalRequests; i++) {
-      try {
-        const res = await axios.post('/api/v1/webhooks/simulate', {
-          developer: 'stress_tester',
-          message: `spam test #${i}`,
-          notifyDiscord: false,
-        });
-        const log = {
-          reqId: i,
-          status: res.status,
-          text: `Request #${i}: 200 OK (Berhasil)`,
-        };
-        newLogs.push(log);
-        setRateLimitLogs([...newLogs]);
-      } catch (err: any) {
-        const status = err.response?.status || 500;
-        const log = {
-          reqId: i,
-          status,
-          text: status === 429 ? `Request #${i}: 429 Terlalu Banyak Request (Diblokir)` : `Request #${i}: Error ${status}`,
-        };
-        newLogs.push(log);
-        setRateLimitLogs([...newLogs]);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-
-    setIsRateTesting(false);
-  };
-
-  const handleTestSqli = async () => {
-    setSqliLoading(true);
-    setSqliResult(null);
-
-    try {
-      const res = await axios.get(`/api/v1/tasks/${encodeURIComponent(sqliInput)}`);
-      setSqliResult({
-        status: res.status,
-        data: res.data,
-        message: 'Kueri aman: Input dicari sebagai teks nama tugas murni, bukan perintah SQL.',
-      });
-    } catch (err: any) {
-      setSqliResult({
-        status: err.response?.status || 404,
-        data: err.response?.data || { message: 'Tugas tidak ditemukan' },
-        message: 'Aman: Input diproses sebagai nilai parameter biasa, database tidak tertembus.',
-      });
-    } finally {
-      setSqliLoading(false);
-    }
-  };
-
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#0c0f17] text-zinc-900 dark:text-zinc-100 flex flex-col font-sans transition-colors overflow-x-hidden">
+    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex flex-col font-sans transition-colors overflow-x-hidden">
       {/* Header Bar with Safe Area support */}
-      <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#111420]/95 border-b border-zinc-200 dark:border-zinc-800 backdrop-blur-md pt-[env(safe-area-inset-top,0px)] px-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
+      <header className="sticky top-0 z-40 bg-white/95 dark:bg-zinc-950/95 border-b border-zinc-200 dark:border-zinc-800 backdrop-blur-sm pt-[env(safe-area-inset-top,0px)] px-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
         <div className="max-w-6xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <Link to="/" className="flex items-center gap-2 cursor-pointer shrink-0">
-              <div className="w-8 h-8 rounded-md bg-blue-600 text-white font-bold flex items-center justify-center text-xs shadow-xs shrink-0">
-                SP
-              </div>
               <span className="font-bold text-sm tracking-tight text-zinc-950 dark:text-white truncate">SI-PATIR</span>
-              <span className="hidden xs:inline-flex text-[11px] px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 font-medium shrink-0">
-                Docs &amp; Lab
+              <span className="hidden xs:inline-flex text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 font-medium shrink-0">
+                Docs
               </span>
             </Link>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <Link
-              to="/dashboard"
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition cursor-pointer shadow-xs shrink-0 touch-manipulation"
-            >
-              <Activity className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Buka Dashboard</span>
-              <span className="sm:hidden">Dashboard</span>
-            </Link>
-
             <a
               href="/api/v1/system/docs"
               target="_blank"
               rel="noopener noreferrer"
-              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"
+              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"
               title="Lihat spesifikasi OpenAPI JSON"
             >
               <Code2 className="w-3.5 h-3.5" />
@@ -675,21 +604,29 @@ export function DocumentationPage() {
               <ExternalLink className="w-3 h-3 text-zinc-400" />
             </a>
 
+            <Link
+              to="/dashboard"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition cursor-pointer shrink-0 touch-manipulation"
+            >
+              <Activity className="w-3.5 h-3.5 shrink-0" />
+              <span>Dashboard</span>
+            </Link>
+
             <ThemeSwitcher />
           </div>
         </div>
       </header>
 
       {/* Main Container with iPhone Safe Areas */}
-      <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-8 flex-1 w-full space-y-5 sm:space-y-6 pb-[max(2rem,env(safe-area-inset-bottom,0px))]">
+      <main className="max-w-6xl mx-auto px-3 sm:px-4 py-5 sm:py-7 flex-1 w-full space-y-5 pb-[max(2rem,env(safe-area-inset-bottom,0px))]">
         {/* Simple & Clean Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-1 border-b border-zinc-200 dark:border-zinc-800">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-zinc-800">
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-zinc-950 dark:text-white">
+              <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-zinc-950 dark:text-white">
                 Dokumentasi SI-PATIR
               </h1>
-              <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[11px] font-semibold border border-blue-200 dark:border-blue-900/50">
+              <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 text-[11px] font-mono">
                 v2.2.0
               </span>
             </div>
@@ -697,27 +634,17 @@ export function DocumentationPage() {
               Integrasi GitHub Webhook, MySQL, Discord Bot, WebSocket, dan Pengujian QA.
             </p>
           </div>
-
-          <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-            <Link
-              to="/dashboard"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-medium transition shadow-xs"
-            >
-              <span>Buka Dashboard</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </Link>
-          </div>
         </div>
 
         {/* Navigation Tabs with Momentum Scroll */}
-        <div className="flex items-center gap-1 sm:gap-1.5 border-b border-zinc-200 dark:border-zinc-800 pb-2 overflow-x-auto no-scrollbar touch-scroll px-0.5">
+        <div className="flex items-center gap-1 border-b border-zinc-200 dark:border-zinc-800 pb-2 overflow-x-auto no-scrollbar touch-scroll px-0.5">
           {[
-            { key: 'architecture', label: '1. Alur Kerja', icon: Layers },
-            { key: 'uml', label: '2. Diagram UML (6)', icon: Workflow },
-            { key: 'catalog', label: '3. Katalog API', icon: Code2 },
-            { key: 'security', label: '4. Keamanan', icon: Shield },
-            { key: 'simulator', label: '5. Lab Pengujian & QA', icon: Play },
-            { key: 'qa', label: '6. Tanya Jawab', icon: HelpCircle },
+            { key: 'architecture', label: 'Alur Kerja', icon: Layers },
+            { key: 'uml', label: 'Diagram UML (6)', icon: Workflow },
+            { key: 'catalog', label: 'Katalog API', icon: Code2 },
+            { key: 'security', label: 'Keamanan', icon: Shield },
+            { key: 'simulator', label: 'Lab Pengujian & QA', icon: Play },
+            { key: 'qa', label: 'Tanya Jawab', icon: HelpCircle },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.key;
@@ -729,9 +656,9 @@ export function DocumentationPage() {
                   setActiveTab(tab.key as TabKey);
                   setSearchParams({ tab: tab.key });
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer shrink-0 touch-manipulation ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer shrink-0 touch-manipulation ${
                   isActive
-                    ? 'bg-blue-600 text-white shadow-xs'
+                    ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
                     : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60'
                 }`}
               >
@@ -746,7 +673,7 @@ export function DocumentationPage() {
         {activeTab === 'architecture' && (
           <div className="space-y-4 sm:space-y-5">
             {/* 4 Langkah Kerja Otomatis */}
-            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs space-y-3">
+            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-3">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-zinc-900 dark:text-white">
                   Alur Integrasi Otomatis (Event-Driven)
@@ -836,7 +763,7 @@ export function DocumentationPage() {
             </div>
 
             {/* Protocol Comparison Table */}
-            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs space-y-3">
+            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-3">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-zinc-900 dark:text-white">
                   Perbandingan Protokol Integrasi
@@ -904,7 +831,7 @@ export function DocumentationPage() {
             </div>
 
             {/* Tim Pengembang (Simple 4 Cards) */}
-            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs space-y-3">
+            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-3">
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-sm sm:text-base font-bold text-zinc-900 dark:text-white">
@@ -969,35 +896,19 @@ export function DocumentationPage() {
         {activeTab === 'uml' && (
           <div className="space-y-6">
             {/* Header Description Card */}
-            <div className="p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start sm:items-center gap-2.5">
-                  <div className="p-2 rounded-md bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shrink-0 mt-0.5 sm:mt-0">
-                    <Workflow className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h2 className="text-base sm:text-lg font-bold text-zinc-950 dark:text-white">
-                      6 Diagram Arsitektur UML Resmi (SI-PATIR)
-                    </h2>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Standar pemodelan rekayasa perangkat lunak formal untuk evaluasi akademik tugas mata kuliah Pemrograman Integratif.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 self-start sm:self-auto">
-                  <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/40 font-mono text-[11px] font-semibold">
-                    SVG Vektor HD
-                  </span>
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/40 font-mono text-[11px] font-semibold">
-                    Pan &amp; Zoom Aktif
-                  </span>
-                </div>
+            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-semibold text-zinc-950 dark:text-white">
+                  Diagram Arsitektur UML (6)
+                </h2>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Pemodelan arsitektur sistem SI-PATIR (gunakan zoom &amp; geser pada kanvas)
+                </p>
               </div>
 
               {/* Diagram Navigation Selector Pills */}
-              <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/80">
-                <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto pb-1.5 no-scrollbar touch-scroll">
+              <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar touch-scroll">
                   {UML_DIAGRAMS.map((diag) => {
                     const isSelected = selectedUmlId === diag.id;
                     return (
@@ -1008,21 +919,13 @@ export function DocumentationPage() {
                           setSelectedUmlId(diag.id);
                           setSearchParams({ tab: 'uml', diagram: diag.id });
                         }}
-                        className={`px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 shrink-0 touch-manipulation ${
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 shrink-0 touch-manipulation ${
                           isSelected
-                            ? 'bg-blue-600 text-white shadow-xs'
-                            : 'bg-zinc-100 dark:bg-zinc-800/80 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700 hover:text-zinc-950 dark:hover:text-white border border-zinc-200 dark:border-zinc-700/80'
+                            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                            : 'bg-zinc-100 dark:bg-zinc-800/80 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
                         }`}
                       >
-                        <span
-                          className={`w-4 h-4 rounded-full text-[10px] flex items-center justify-center font-bold font-mono ${
-                            isSelected
-                              ? 'bg-white/20 text-white'
-                              : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300'
-                          }`}
-                        >
-                          {diag.number}
-                        </span>
+                        <span className="font-mono text-[11px] opacity-70">{diag.number}.</span>
                         <span>{diag.title.split('(')[0].trim()}</span>
                       </button>
                     );
@@ -1035,23 +938,18 @@ export function DocumentationPage() {
             {activeUml && (
               <div className="space-y-4">
                 {/* Diagram Metadata Card */}
-                <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/50 font-semibold">
-                        {activeUml.category}
-                      </span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700">
-                        {activeUml.badge}
-                      </span>
-                    </div>
-                    <h3 className="text-base font-bold text-zinc-950 dark:text-white">
-                      {activeUml.number}. {activeUml.title}
-                    </h3>
-                    <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                      {activeUml.summary}
-                    </p>
+                <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-1">
+                  <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                    <span>{activeUml.category}</span>
+                    <span>•</span>
+                    <span>{activeUml.badge}</span>
                   </div>
+                  <h3 className="text-sm sm:text-base font-semibold text-zinc-950 dark:text-white">
+                    {activeUml.number}. {activeUml.title}
+                  </h3>
+                  <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                    {activeUml.summary}
+                  </p>
                 </div>
 
                 {/* The Interactive Pan & Zoom Canvas */}
@@ -1069,13 +967,13 @@ export function DocumentationPage() {
         {activeTab === 'catalog' && (
           <div className="space-y-4">
             {/* Filter Bar */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-2.5 sm:p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420]">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-2.5 sm:p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
               <div className="flex items-center gap-1 overflow-x-auto no-scrollbar touch-scroll pb-1 sm:pb-0">
                 <span className="text-xs text-zinc-400 font-medium px-1 flex items-center gap-1 shrink-0">
                   <Filter className="w-3 h-3" />
                   Kategori:
                 </span>
-                {['All', 'Tasks', 'Webhooks', 'Members', 'Projects', 'System'].map((cat) => (
+                {['All', 'Auth', 'Tasks', 'Webhooks', 'Members', 'Projects', 'System'].map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -1098,7 +996,7 @@ export function DocumentationPage() {
                   placeholder="Cari endpoint atau path..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:border-blue-500"
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:border-zinc-400 dark:focus:border-zinc-600"
                 />
               </div>
             </div>
@@ -1106,17 +1004,17 @@ export function DocumentationPage() {
             {/* Split View */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
               {/* Endpoint List */}
-              <div className="lg:col-span-5 space-y-2">
+              <div className="lg:col-span-5 space-y-1.5">
                 {filteredEndpoints.map((ep) => {
                   const isSelected = selectedEndpoint.id === ep.id;
                   const methodColor =
                     ep.method === 'GET'
-                      ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-900/50'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : ep.method === 'POST'
-                        ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900/50'
+                        ? 'text-blue-700 dark:text-blue-400'
                         : ep.method === 'PATCH'
-                          ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-900/50'
-                          : 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-900/50';
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-rose-700 dark:text-rose-400';
 
                   return (
                     <div
@@ -1124,19 +1022,19 @@ export function DocumentationPage() {
                       onClick={() => handleSelectEndpoint(ep)}
                       className={`p-3 rounded-lg border transition cursor-pointer text-left ${
                         isSelected
-                          ? 'border-blue-500 bg-blue-50/40 dark:bg-blue-950/20 shadow-xs'
-                          : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] hover:border-zinc-300 dark:hover:border-zinc-700'
+                          ? 'border-zinc-400 dark:border-zinc-600 bg-zinc-100/70 dark:bg-zinc-800/70'
+                          : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800/40'
                       }`}
                     >
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold border ${methodColor}`}>
+                      <div className="flex items-center gap-2 mb-0.5">
+                        <span className={`font-mono text-[10px] font-semibold w-10 shrink-0 ${methodColor}`}>
                           {ep.method}
                         </span>
-                        <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-white truncate">
+                        <span className="font-mono text-xs font-medium text-zinc-900 dark:text-white truncate">
                           {ep.path}
                         </span>
                       </div>
-                      <p className="text-xs text-zinc-600 dark:text-zinc-400 line-clamp-1">{ep.summary}</p>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-1 pl-12">{ep.summary}</p>
                     </div>
                   );
                 })}
@@ -1150,7 +1048,7 @@ export function DocumentationPage() {
 
               {/* Endpoint Details & Live Runner */}
               <div className="lg:col-span-7 space-y-4">
-                <div className="p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs space-y-4">
+                <div className="p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-4">
                   {/* Selected Info */}
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-1">
@@ -1232,7 +1130,7 @@ export function DocumentationPage() {
                       type="button"
                       disabled={runnerLoading}
                       onClick={executeLiveRunner}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium shadow-xs transition cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition cursor-pointer disabled:opacity-50"
                     >
                       {runnerLoading ? (
                         <>
@@ -1287,7 +1185,7 @@ export function DocumentationPage() {
         {/* TAB 4: PROTEKSI KEAMANAN SIBER */}
         {activeTab === 'security' && (
           <div className="space-y-4">
-            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs space-y-3.5">
+            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-3.5">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-zinc-900 dark:text-white">
                   6 Lapisan Keamanan Siber (OWASP Compliant)
@@ -1384,13 +1282,13 @@ export function DocumentationPage() {
                     Status Server:
                   </span>
                   <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                    <span className="px-2 py-0.5 rounded bg-white dark:bg-[#111420] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
+                    <span className="px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
                       HMAC: {securityStatus.hmacVerification?.algorithm || 'HMAC-SHA256'}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-white dark:bg-[#111420] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
+                    <span className="px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
                       Rate Limit: {securityStatus.rateLimiting?.webhookLimit || '30 req/min'}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-white dark:bg-[#111420] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
+                    <span className="px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
                       SQL: MySQL2 Prepared
                     </span>
                   </div>
@@ -1400,505 +1298,206 @@ export function DocumentationPage() {
           </div>
         )}
 
-        {/* TAB 5: PANDUAN PENGUJIAN SISTEM & QA (2 PILAR LENGKAP) */}
+        {/* TAB 5: PANDUAN PENGUJIAN MANUAL (UBUNTU LINUX & BROWSER) */}
         {activeTab === 'simulator' && (
           <div className="space-y-5">
-            {/* Header Pengujian QA */}
-            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-md bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 shrink-0">
-                  <BookOpen className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm sm:text-base font-bold text-zinc-950 dark:text-white">
-                      Panduan Pengujian Sistem &amp; QA
-                    </h2>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/40 font-semibold">
-                      QA Lead: Fajri
-                    </span>
+            {/* Header */}
+            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-semibold text-zinc-950 dark:text-white">
+                  Panduan Pengujian Manual (Terminal Ubuntu &amp; Browser)
+                </h2>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Salin perintah di bawah ke terminal Ubuntu Linux Anda untuk menguji fitur dan keamanan server secara langsung.
+                </p>
+              </div>
+              <Link
+                to="/dashboard"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition cursor-pointer shrink-0 self-start sm:self-auto"
+              >
+                <span>Buka Dashboard</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            {/* 1. UJI KEAMANAN VIA TERMINAL UBUNTU */}
+            <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">
+                  1. Pengujian Keamanan API via Terminal Ubuntu
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Jalankan satu per satu di terminal Ubuntu (pastikan backend berjalan di port <code className="font-mono">5000</code>).
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                {[
+                  {
+                    id: 'cli-no-token',
+                    title: 'A. Akses Tanpa Login / Token (Harus Ditolak HTTP 401)',
+                    expected: 'Server menolak dengan status 401 Unauthorized karena endpoint mutasi wajib Bearer token.',
+                    cmd: `curl -i -X POST http://localhost:5000/api/v1/tasks -H "Content-Type: application/json" -d '{"taskCode":"TASK-99","title":"Bypass Test"}'`,
+                  },
+                  {
+                    id: 'cli-login-member',
+                    title: 'B. Login Akun Anggota & Simpan Token ke Variabel Shell',
+                    expected: 'Mengembalikan HTTP 200 beserta token HS256 dan menyimpannya ke variabel $TOKEN.',
+                    cmd: `TOKEN=$(curl -s -X POST http://localhost:5000/api/v1/auth/login -H "Content-Type: application/json" -d '{"username":"AATTTRAWRRR","password":"sipatir123"}' | grep -o '"token":"[^"]*"' | cut -d'"' -f4) && echo "Token OK: \${TOKEN:0:20}..."`,
+                  },
+                  {
+                    id: 'cli-wrong-role',
+                    title: 'C. Anggota Mencoba Tambah Tugas Tech Lead (Harus Ditolak HTTP 403)',
+                    expected: 'Server menolak dengan 403 Forbidden karena hanya Tech Lead (@denoyey) yang berhak menambah tugas.',
+                    cmd: `curl -i -X POST http://localhost:5000/api/v1/tasks -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"taskCode":"TASK-99","title":"Ilegal"}'`,
+                  },
+                  {
+                    id: 'cli-hmac-fake',
+                    title: 'D. Kirim Webhook GitHub dengan Signature Palsu (Harus Ditolak HTTP 401)',
+                    expected: 'Verifikasi crypto.timingSafeEqual menolak signature palsu dengan 401 Unauthorized.',
+                    cmd: `curl -i -X POST http://localhost:5000/api/v1/webhooks/github -H "Content-Type: application/json" -H "X-Hub-Signature-256: sha256=palsu" -d '{"commits":[{"message":"test"}]}'`,
+                  },
+                  {
+                    id: 'cli-sqli',
+                    title: 'E. Uji SQL Injection pada Parameter URL (Harus Aman HTTP 404)',
+                    expected: 'Input diperlakukan sebagai string biasa lewat Prepared Statement, database tetap aman.',
+                    cmd: `curl -i "http://localhost:5000/api/v1/tasks/'%20OR%20'1'='1"`,
+                  },
+                  {
+                    id: 'cli-bruteforce',
+                    title: 'F. Uji Brute-Force Login Rate Limit (Request ke-11 Harus HTTP 429)',
+                    expected: 'Percobaan ke-1 s/d ke-10 mendapat 401, lalu percobaan ke-11 diblokir 429 Too Many Requests.',
+                    cmd: `for i in {1..11}; do curl -s -o /dev/null -w "Req $i: HTTP %{http_code}\\n" -X POST http://localhost:5000/api/v1/auth/login -H "Content-Type: application/json" -d '{"username":"denoyey","password":"salah"}'; done`,
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                        {item.title}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard(item.cmd, item.id)}
+                        className="px-2 py-1 rounded bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 inline-flex items-center gap-1 transition cursor-pointer shrink-0"
+                      >
+                        {copiedKey === item.id ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedKey === item.id ? 'Tersalin' : 'Salin'}</span>
+                      </button>
+                    </div>
+                    <pre className="p-2.5 rounded bg-zinc-900 text-zinc-100 text-[11px] font-mono overflow-x-auto border border-zinc-800">
+                      {item.cmd}
+                    </pre>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <strong className="text-zinc-700 dark:text-zinc-300">Ekspektasi:</strong> {item.expected}
+                    </p>
                   </div>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    Dua pilar pengujian menyeluruh: verifikasi fitur utama dan pembuktian ketahanan keamanan siber.
+                ))}
+              </div>
+            </div>
+
+            {/* 2. PENGUJIAN OTOMATIS & ALUR PRESENTASI */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-3">
+                <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">
+                  2. Pengujian Otomatis (Unit &amp; Security Test)
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Jalankan seluruh 37 skenario uji Vitest dan build verifikasi di terminal Ubuntu:
+                </p>
+                <div className="space-y-2">
+                  {[
+                    { id: 'cmd-vitest', cmd: 'cd backend && npm test' },
+                    { id: 'cmd-build', cmd: 'cd frontend && npm run build' },
+                  ].map((c) => (
+                    <div key={c.id} className="flex items-center gap-2">
+                      <pre className="flex-1 p-2 rounded bg-zinc-900 text-zinc-100 text-[11px] font-mono overflow-x-auto border border-zinc-800">
+                        {c.cmd}
+                      </pre>
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard(c.cmd, c.id)}
+                        className="px-2.5 py-2 rounded bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-[11px] font-mono inline-flex items-center gap-1 transition cursor-pointer shrink-0"
+                      >
+                        {copiedKey === c.id ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedKey === c.id ? 'OK' : 'Salin'}</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-2.5">
+                <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">
+                  3. Alur Demo Multi-Developer di Dashboard
+                </h3>
+                <ol className="text-xs text-zinc-600 dark:text-zinc-400 space-y-1.5 list-decimal list-inside leading-relaxed">
+                  <li>Buka <strong>Dashboard</strong> lalu login sebagai Tech Lead (<code className="font-mono">denoyey</code>).</li>
+                  <li>Jalankan commit <code className="font-mono">[done #TASK-01]</code> di Simulasi Commit dan cek perubahan status + notifikasi Discord.</li>
+                  <li>Klik akun di pojok kanan atas → <strong>Logout / Ganti Akun</strong>, lalu login sebagai anggota lain (misal <code className="font-mono">Patirparkerr</code>).</li>
+                  <li>Tunjukkan bahwa anggota hanya bisa mengirim commit dan mengubah tugas miliknya sendiri (<code className="font-mono">#TASK-02</code>).</li>
+                </ol>
+              </div>
+            </div>
+
+            {/* 3. CHECKLIST UJI MANUAL */}
+            <div id="qa-checklist-matrix" className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">
+                    Checklist Uji Presentasi ({checkedQaTests.length} / {QA_TEST_CASES.length})
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Klik item untuk menandai skenario yang sudah diuji.
                   </p>
                 </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Link
-                  to="/dashboard"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium shadow-xs transition cursor-pointer"
-                >
-                  <span>Buka Dashboard</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </Link>
-                <a
-                  href="https://github.com/denoyey/si-patir/blob/main/docs/academic/PANDUAN-TESTING-WEB-QA.md"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 text-xs font-medium transition"
-                >
-                  <span>Manual QA</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            </div>
-
-            {/* DUA PILAR PENGUJIAN LENGKAP */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* PILAR 1: PENGUJIAN FITUR UTAMA & INTEGRASI */}
-              <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs flex flex-col justify-between space-y-4">
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                      Pilar 1: Fitur Utama
-                    </span>
-                    <span className="text-[10px] text-zinc-400 font-mono">5 Alur Otomasi</span>
-                  </div>
-
-                  <div>
-                    <h3 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-1.5">
-                      <Zap className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                      Pengujian Fitur Utama &amp; Otomasi
-                    </h3>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Verifikasi pipeline otomatisasi dari commit Git hingga notifikasi Discord.
-                    </p>
-                  </div>
-
-                  <div className="space-y-2.5 text-xs">
-                    {/* Skenario 1 */}
-                    <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          1. Terminal Git &amp; Mutasi Status
-                        </span>
-                        <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-900/40">Otomatis</span>
-                      </div>
-                      <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                        Ketik pesan commit dengan tag tugas di Terminal Dashboard:
-                      </p>
-                      <div className="relative group">
-                        <pre className="p-2 rounded bg-zinc-900 text-zinc-100 text-[11px] font-mono overflow-x-auto truncate border border-zinc-800 pr-14">
-                          git commit -m &quot;feat: api [done #TASK-02]&quot;
-                        </pre>
-                        <button
-                          type="button"
-                          onClick={() => copyToClipboard('git commit -m "feat: api [done #TASK-02]"', 'cmd-commit-task')}
-                          className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] font-mono inline-flex items-center gap-1 transition cursor-pointer border border-zinc-700"
-                        >
-                          {copiedKey === 'cmd-commit-task' ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5" />}
-                          <span>{copiedKey === 'cmd-commit-task' ? 'OK' : 'Salin'}</span>
-                        </button>
-                      </div>
-                      <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                        ↳ Status tugas <strong>#TASK-02</strong> otomatis berubah dari <em>In Progress</em> ke <strong>Done</strong>.
-                      </p>
-                    </div>
-
-                    {/* Skenario 2 */}
-                    <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          2. Sinkronisasi Real-Time (WebSocket)
-                        </span>
-                        <span className="text-[10px] font-mono text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-900/40">Socket.io</span>
-                      </div>
-                      <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                        Buka Dashboard di 2 tab browser. Saat commit dieksekusi di tab 1, tab 2 langsung terupdate instan tanpa reload.
-                      </p>
-                    </div>
-
-                    {/* Skenario 3 */}
-                    <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          3. Notifikasi Outbound Discord Bot
-                        </span>
-                        <span className="text-[10px] font-mono text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40 px-1.5 py-0.5 rounded border border-purple-200 dark:border-purple-900/40">Discord</span>
-                      </div>
-                      <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                        Setiap commit (selesai tugas maupun push biasa / spam test) langsung mengirim pesan embed ke Discord channel.
-                      </p>
-                    </div>
-
-                    {/* Skenario 4 */}
-                    <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          4. Manajemen Tugas Filament v5
-                        </span>
-                        <span className="text-[10px] font-mono text-teal-600 dark:text-teal-400 bg-teal-50 dark:bg-teal-950/40 px-1.5 py-0.5 rounded border border-teal-200 dark:border-teal-900/40">CRUD</span>
-                      </div>
-                      <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                        Tambah tugas baru, edit status/prioritas di tabel, hapus tugas, serta filter pencarian instan.
-                      </p>
-                    </div>
-
-                    {/* Skenario 5 */}
-                    <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          5. Klasemen Anggota &amp; Analitik SVG
-                        </span>
-                        <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-900/40">Skor Tim</span>
-                      </div>
-                      <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                        Poin dihitung otomatis (+10 tugas done, +2 push commit), grafik commit interaktif &amp; donat tugas 100%.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Perintah CLI Verifikasi Otomatis */}
-                <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800/80 space-y-2">
-                  <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 block">
-                    Perintah Pengujian Otomatis (Terminal Local):
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div className="relative group">
-                      <pre className="p-2 rounded bg-zinc-900 text-zinc-100 text-[10px] font-mono overflow-x-auto truncate border border-zinc-800 pr-12">
-                        npm test --prefix backend
-                      </pre>
-                      <button
-                        type="button"
-                        onClick={() => copyToClipboard('npm test --prefix backend', 'cmd-vitest')}
-                        className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[9px] font-mono inline-flex items-center gap-0.5 transition cursor-pointer border border-zinc-700"
-                      >
-                        {copiedKey === 'cmd-vitest' ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5" />}
-                        <span>{copiedKey === 'cmd-vitest' ? 'OK' : 'Salin'}</span>
-                      </button>
-                    </div>
-                    <div className="relative group">
-                      <pre className="p-2 rounded bg-zinc-900 text-zinc-100 text-[10px] font-mono overflow-x-auto truncate border border-zinc-800 pr-12">
-                        npm run build --prefix frontend
-                      </pre>
-                      <button
-                        type="button"
-                        onClick={() => copyToClipboard('npm run build --prefix frontend', 'cmd-build')}
-                        className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[9px] font-mono inline-flex items-center gap-0.5 transition cursor-pointer border border-zinc-700"
-                      >
-                        {copiedKey === 'cmd-build' ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5" />}
-                        <span>{copiedKey === 'cmd-build' ? 'OK' : 'Salin'}</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* PILAR 2: PENGUJIAN KEAMANAN SIBER & OWASP (LAB INTERAKTIF) */}
-              <div className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs flex flex-col justify-between space-y-4">
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                      Pilar 2: Keamanan Siber
-                    </span>
-                    <span className="text-[10px] text-zinc-400 font-mono">3 Lab Interaktif + OWASP</span>
-                  </div>
-
-                  <div>
-                    <h3 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-1.5">
-                      <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                      Pengujian Keamanan Siber (Security &amp; OWASP)
-                    </h3>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Uji ketahanan live backend terhadap pemalsuan data, DoS flooding, dan SQL injection.
-                    </p>
-                  </div>
-
-                  {/* LAB 1: HMAC SHA-256 */}
-                  <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
-                        <Lock className="w-3.5 h-3.5 text-blue-500" />
-                        1. Verifikasi HMAC SHA-256 (Anti-Spoofing)
-                      </span>
-                      <span className="text-[10px] font-mono text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-900/40">timingSafeEqual</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
-                      Server menolak signature palsu (401) dan menerima signature valid (200 OK) dalam waktu konstan.
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        disabled={hmacLoading}
-                        onClick={() => handleTestHmac('valid')}
-                        className="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer disabled:opacity-50 shadow-xs"
-                      >
-                        Uji Signature Sah (200 OK)
-                      </button>
-                      <button
-                        type="button"
-                        disabled={hmacLoading}
-                        onClick={() => handleTestHmac('spoofed')}
-                        className="px-2.5 py-1 rounded-md text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white transition cursor-pointer disabled:opacity-50 shadow-xs"
-                      >
-                        Uji Signature Palsu (401)
-                      </button>
-                    </div>
-                    {hmacSignature && (
-                      <div className="text-[10px] font-mono p-1.5 rounded bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 break-all text-zinc-600 dark:text-zinc-400">
-                        <span className="text-zinc-400 block text-[9px]">Header X-Hub-Signature-256 yang Diuji:</span>
-                        {hmacSignature}
-                      </div>
-                    )}
-                    {hmacSimResult && (
-                      <div
-                        className={`p-2 rounded text-[11px] font-mono space-y-0.5 ${
-                          hmacSimResult.response.valid
-                            ? 'bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
-                            : 'bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between font-bold">
-                          <span>{hmacSimResult.response.valid ? '✅ ASLI & DITERIMA' : '❌ DITOLAK (SIGNATURE PALSU)'}</span>
-                          <span>HTTP {hmacSimResult.status}</span>
-                        </div>
-                        <p className="text-[10px] font-sans">{hmacSimResult.response.message}</p>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* LAB 2: RATE LIMITER */}
-                  <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
-                        <Zap className="w-3.5 h-3.5 text-amber-500" />
-                        2. Rate Limiting Flooding (30 req/min)
-                      </span>
-                      <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-900/40">HTTP 429</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
-                      Kirim 35 request cepat: request 1–30 lolos (200 OK), mulai request ke-31 diblokir (429).
-                    </p>
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        disabled={isRateTesting}
-                        onClick={handleTestRateLimiter}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white transition cursor-pointer disabled:opacity-50 shadow-xs"
-                      >
-                        {isRateTesting ? (
-                          <>
-                            <RefreshCw className="w-3 h-3 animate-spin" />
-                            <span>Mengirim 35 Req...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Play className="w-3 h-3 fill-current" />
-                            <span>Mulai Kirim 35 Request Cepat</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    {rateLimitLogs.length > 0 && (
-                      <div className="p-2 rounded bg-zinc-950 text-zinc-300 text-[10px] font-mono max-h-32 overflow-y-auto space-y-0.5">
-                        <div className="flex justify-between font-bold pb-1 border-b border-zinc-800 text-zinc-400">
-                          <span>Total: {rateLimitLogs.length}/35</span>
-                          <span className="text-rose-400">Diblokir 429: {rateLimitLogs.filter((l) => l.status === 429).length}</span>
-                        </div>
-                        {rateLimitLogs.map((l) => (
-                          <div key={l.reqId} className={l.status === 429 ? 'text-rose-400 font-semibold' : 'text-emerald-400'}>
-                            {l.text}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* LAB 3: ANTI-SQL INJECTION */}
-                  <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
-                        <Database className="w-3.5 h-3.5 text-purple-500" />
-                        3. Anti-SQL Injection (Prepared Statements)
-                      </span>
-                      <span className="text-[10px] font-mono text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40 px-1.5 py-0.5 rounded border border-purple-200 dark:border-purple-900/40">Parameterized</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
-                      Query database menggunakan placeholder binding <code className="text-purple-600 dark:text-purple-400">?</code>, input injeksi diperlakukan sebagai string murni.
-                    </p>
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <input
-                        type="text"
-                        value={sqliInput}
-                        onChange={(e) => setSqliInput(e.target.value)}
-                        className="flex-1 px-2.5 py-1 text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:border-purple-500"
-                      />
-                      <button
-                        type="button"
-                        disabled={sqliLoading}
-                        onClick={handleTestSqli}
-                        className="px-2.5 py-1 rounded-md text-xs font-medium bg-purple-600 hover:bg-purple-700 text-white transition cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
-                      >
-                        {sqliLoading ? 'Menguji...' : 'Kirim Uji SQLi'}
-                      </button>
-                    </div>
-                    {sqliResult && (
-                      <div className="p-2 rounded bg-zinc-100 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 text-[11px] space-y-0.5">
-                        <div className="flex items-center justify-between font-bold text-zinc-900 dark:text-white">
-                          <span>Hasil Database:</span>
-                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800">
-                            HTTP {sqliResult.status}
-                          </span>
-                        </div>
-                        <p className="text-zinc-600 dark:text-zinc-300 text-[10px] leading-relaxed">{sqliResult.message}</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Proteksi Pasif Tambahan */}
-                <div className="pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 grid grid-cols-2 gap-2 text-[10px] font-mono text-zinc-500">
-                  <div className="p-1.5 rounded bg-zinc-50 dark:bg-zinc-900/30 border border-zinc-200/60 dark:border-zinc-800/60">
-                    🛡️ <strong>Batas 100KB:</strong> Menolak muatan raksasa (HTTP 413).
-                  </div>
-                  <div className="p-1.5 rounded bg-zinc-50 dark:bg-zinc-900/30 border border-zinc-200/60 dark:border-zinc-800/60">
-                    🔒 <strong>Helmet Headers:</strong> CSP &amp; X-Frame-Options DENY anti-clickjacking.
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* QA Web Testing Cross-Check Suite */}
-            <div id="qa-checklist-matrix" className="p-4 sm:p-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start sm:items-center gap-2.5">
-                  <div className="p-2 rounded-md bg-purple-100 dark:bg-purple-900/40 text-purple-600 dark:text-purple-400 border border-purple-200 dark:border-purple-800 shrink-0 mt-0.5 sm:mt-0">
-                    <ListChecks className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-sm sm:text-base font-bold text-zinc-950 dark:text-white">
-                        Matriks Ceklis Pengujian QA Web (Cross-Check 10 Modul)
-                      </h2>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 font-semibold">
-                        QA Lead: Fajri
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Verifikasi antarmuka web, fungsionalitas tombol, mutasi real-time, dan responsivitas oleh tim penguji QA internal.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => markAllQaTests(true)}
-                    className="px-2.5 py-1 text-xs rounded-md bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-medium transition cursor-pointer touch-manipulation"
+                    className="px-2.5 py-1 text-xs rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 font-medium transition cursor-pointer"
                   >
-                    Tandai Semua Lolos ✅
+                    Tandai Semua
                   </button>
                   <button
                     type="button"
                     onClick={() => markAllQaTests(false)}
-                    className="px-2.5 py-1 text-xs rounded-md bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700 font-medium transition cursor-pointer touch-manipulation"
+                    className="px-2.5 py-1 text-xs rounded-md bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-600 dark:text-zinc-300 font-medium transition cursor-pointer"
                   >
-                    Reset Ceklis
+                    Reset
                   </button>
                 </div>
               </div>
 
-              {/* Progress Bar */}
-              <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900/50 border border-zinc-200 dark:border-zinc-800 space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-zinc-700 dark:text-zinc-300">
-                    Progres Kesiapan Pengujian QA:
-                  </span>
-                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                    {checkedQaTests.length} / {QA_TEST_CASES.length} Modul Terverifikasi ({Math.round((checkedQaTests.length / QA_TEST_CASES.length) * 100)}%)
-                  </span>
-                </div>
-                <div className="w-full h-2 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500 rounded-full transition-all duration-300"
-                    style={{ width: `${(checkedQaTests.length / QA_TEST_CASES.length) * 100}%` }}
-                  />
-                </div>
-              </div>
-
-              {/* Test Cases Checklist Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <div className="divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-md overflow-hidden">
                 {QA_TEST_CASES.map((tc) => {
                   const isChecked = checkedQaTests.includes(tc.id);
                   return (
                     <div
                       key={tc.id}
                       onClick={() => toggleQaTest(tc.id)}
-                      className={`p-3 rounded-lg border transition cursor-pointer select-none space-y-2 ${
-                        isChecked
-                          ? 'border-emerald-300 dark:border-emerald-900/60 bg-emerald-50/20 dark:bg-emerald-950/10'
-                          : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] hover:border-zinc-300 dark:hover:border-zinc-700'
-                      }`}
+                      className="px-3.5 py-2.5 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition cursor-pointer flex items-start gap-3"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => {}}
-                            className="w-4 h-4 rounded text-blue-600 border-zinc-300 dark:border-zinc-700 focus:ring-0 cursor-pointer pointer-events-none shrink-0"
-                          />
-                          <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
-                            {tc.id}
-                          </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/40 font-medium">
-                            {tc.category}
-                          </span>
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => {}}
+                        className="mt-0.5 w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-700 pointer-events-none shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">{tc.id}</span>
+                          <span className="text-xs font-medium text-zinc-900 dark:text-white">{tc.name}</span>
                         </div>
-
-                        <span
-                          className={`text-[10px] font-mono px-2 py-0.5 rounded-md font-semibold shrink-0 ${
-                            isChecked
-                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                          }`}
-                        >
-                          {isChecked ? 'Lolos ✅' : 'Belum ⏳'}
-                        </span>
-                      </div>
-
-                      <h3 className="font-semibold text-xs text-zinc-900 dark:text-white">
-                        {tc.name}
-                      </h3>
-
-                      <div className="text-[11px] space-y-1 text-zinc-600 dark:text-zinc-400">
-                        <p className="leading-relaxed">
-                          <strong>Langkah:</strong> {tc.step}
-                        </p>
-                        <p className="leading-relaxed text-zinc-500 dark:text-zinc-400">
-                          <strong>Ekspektasi:</strong> {tc.expected}
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                          {tc.step} → {tc.expected}
                         </p>
                       </div>
-
-                      {tc.link && (
-                        <div className="pt-1 flex items-center justify-end" onClick={(e) => e.stopPropagation()}>
-                          <Link
-                            to={tc.link}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                          >
-                            <span>{tc.linkText || 'Buka Fitur'}</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </Link>
-                        </div>
-                      )}
                     </div>
                   );
                 })}
-              </div>
-
-              <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-zinc-500">
-                <span>Dokumen pengujian lengkap telah terstandarisasi untuk presentasi kelompok.</span>
-                <a
-                  href="https://github.com/denoyey/si-patir/blob/main/docs/academic/PANDUAN-TESTING-WEB-QA.md"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  <span>Baca Manual Lengkap QA (Markdown)</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
               </div>
             </div>
           </div>
@@ -1939,7 +1538,7 @@ export function DocumentationPage() {
             ].map((item, idx) => (
               <div
                 key={idx}
-                className="p-3.5 sm:p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] shadow-xs space-y-1.5"
+                className="p-3.5 sm:p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-1.5"
               >
                 <h3 className="font-semibold text-xs sm:text-sm text-zinc-900 dark:text-white flex items-start gap-2">
                   <span className="w-5 h-5 rounded-md bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-bold text-[11px] flex items-center justify-center shrink-0">
@@ -1957,7 +1556,7 @@ export function DocumentationPage() {
       </main>
 
       {/* Clean & Simple Footer with iPhone Safe Area */}
-      <footer className="border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111420] py-4 px-3 sm:px-4 text-center text-xs text-zinc-500 pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
+      <footer className="border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 py-4 px-3 sm:px-4 text-center text-xs text-zinc-500 pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
           <span>Dokumentasi SI-PATIR • Mata Kuliah Pemrograman Integratif</span>
           <div className="flex items-center gap-3">

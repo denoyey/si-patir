@@ -6,10 +6,39 @@
 ---
 
 ## 1. General Specifications
-* **Base URL:** `http://localhost:5000/api`
+* **Base URL:** `http://localhost:5000/api/v1` (alias `/api`)
 * **Transport:** HTTP/1.1 (JSON Over REST) & WebSocket (Socket.io)
 * **Default Content-Type:** `application/json; charset=utf-8`
-* **Rate Limits:** 120 req/menit (Global), 30 req/menit (Webhook)
+* **Autentikasi:** `Authorization: Bearer <hs256_token>` pada seluruh endpoint mutasi (`POST`, `PUT`, `PATCH`, `DELETE`), kecuali `/webhooks/github` (HMAC SHA-256) dan `/auth/login`.
+* **Isolasi Multi-Project:** Seluruh endpoint data (`tasks`, `members`, `logs`, `simulate`) mendukung parameter `?projectId=<id>` (atau `body.projectId`) dengan fallback otomatis ke proyek aktif; webhook GitHub melakukan routing otomatis berdasarkan `repository.full_name` dan memverifikasi HMAC menggunakan secret proyek terkait.
+* **Rate Limits:** 120 req/menit (Global), 30 req/menit (Webhook), 10 req/menit (Auth Login)
+
+---
+
+## 1.5 Autentikasi & Sesi (`AuthController`)
+
+### `POST /api/v1/auth/login`
+* **Deskripsi:** Memverifikasi username & password (`scryptSync` + `timingSafeEqual`) dan menerbitkan token sesi HS256 (masa berlaku 8 jam).
+* **Request Body:**
+  ```json
+  { "username": "denoyey", "password": "••••••••" }
+  ```
+* **Success Response (200 OK):**
+  ```json
+  {
+    "success": true,
+    "token": "<hs256_bearer_token>",
+    "user": { "username": "denoyey", "name": "Deni", "role": "lead" },
+    "expiresIn": 28800
+  }
+  ```
+
+### `GET /api/v1/auth/me`
+* **Headers Wajib:** `Authorization: Bearer <token>`
+* **Success Response (200 OK):** `{ "success": true, "user": { "username": "denoyey", "name": "Deni", "role": "lead" } }`
+
+### `POST /api/v1/auth/logout`
+* **Success Response (200 OK):** `{ "success": true, "message": "Logout berhasil." }`
 
 ---
 

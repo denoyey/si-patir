@@ -9,6 +9,7 @@ import { TaskController } from './controllers/TaskController.js';
 import { MemberController } from './controllers/MemberController.js';
 import { SystemController } from './controllers/SystemController.js';
 import { ProjectController } from './controllers/ProjectController.js';
+import { AuthController } from './controllers/AuthController.js';
 import { GitHubIntegrationService } from './services/GitHubIntegrationService.js';
 
 export class Application {
@@ -63,6 +64,7 @@ export class Application {
     const memberController = new MemberController();
     const systemController = new SystemController();
     const projectController = new ProjectController(this.io);
+    const authController = new AuthController();
 
     // ==========================================
     // 1. Root Discovery & Interactive API Docs (Unified URL: /docs)
@@ -104,6 +106,16 @@ export class Application {
     this.app.get('/api/v1/system/docs', systemController.getApiDocs);
 
     // ==========================================
+    // 1.5 Auth Routes (Scrypt + HS256 Signed Token)
+    // ==========================================
+    this.app.post('/api/v1/auth/login', SecurityMiddleware.authRateLimiter(), authController.login);
+    this.app.post('/api/auth/login', SecurityMiddleware.authRateLimiter(), authController.login);
+    this.app.get('/api/v1/auth/me', SecurityMiddleware.requireAuth, authController.me);
+    this.app.get('/api/auth/me', SecurityMiddleware.requireAuth, authController.me);
+    this.app.post('/api/v1/auth/logout', authController.logout);
+    this.app.post('/api/auth/logout', authController.logout);
+
+    // ==========================================
     // 2. Webhook Routes (GitHub Push & Simulation)
     // ==========================================
     this.app.post(
@@ -116,8 +128,8 @@ export class Application {
       SecurityMiddleware.webhookRateLimiter(),
       webhookController.handleGitHubWebhook
     );
-    this.app.post('/api/v1/webhooks/simulate', webhookController.handleSimulate);
-    this.app.post('/api/simulate-commit', webhookController.handleSimulate);
+    this.app.post('/api/v1/webhooks/simulate', SecurityMiddleware.requireAuth, webhookController.handleSimulate);
+    this.app.post('/api/simulate-commit', SecurityMiddleware.requireAuth, webhookController.handleSimulate);
 
     // ==========================================
     // 3. Tasks API (CRUD, Status Update, Sync)
@@ -128,27 +140,27 @@ export class Application {
     this.app.get('/api/v1/tasks/:id', taskController.getTaskById);
     this.app.get('/api/tasks/:id', taskController.getTaskById);
 
-    // Create & Update (Full & Status-only)
-    this.app.post('/api/v1/tasks', taskController.createTask);
-    this.app.post('/api/tasks', taskController.createTask);
-    this.app.put('/api/v1/tasks/:id', taskController.updateTask);
-    this.app.put('/api/tasks/:id', taskController.updateTask);
-    this.app.patch('/api/v1/tasks/:id', taskController.updateTask);
-    this.app.patch('/api/tasks/:id', taskController.updateTask);
-    this.app.patch('/api/v1/tasks/:id/status', taskController.updateTaskStatus);
-    this.app.patch('/api/tasks/:id/status', taskController.updateTaskStatus);
+    // Create (Tech Lead Only) & Update/Delete (Owner or Tech Lead)
+    this.app.post('/api/v1/tasks', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, taskController.createTask);
+    this.app.post('/api/tasks', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, taskController.createTask);
+    this.app.put('/api/v1/tasks/:id', SecurityMiddleware.requireAuth, taskController.updateTask);
+    this.app.put('/api/tasks/:id', SecurityMiddleware.requireAuth, taskController.updateTask);
+    this.app.patch('/api/v1/tasks/:id', SecurityMiddleware.requireAuth, taskController.updateTask);
+    this.app.patch('/api/tasks/:id', SecurityMiddleware.requireAuth, taskController.updateTask);
+    this.app.patch('/api/v1/tasks/:id/status', SecurityMiddleware.requireAuth, taskController.updateTaskStatus);
+    this.app.patch('/api/tasks/:id/status', SecurityMiddleware.requireAuth, taskController.updateTaskStatus);
 
     // Delete
-    this.app.delete('/api/v1/tasks/:id', taskController.deleteTask);
-    this.app.delete('/api/tasks/:id', taskController.deleteTask);
+    this.app.delete('/api/v1/tasks/:id', SecurityMiddleware.requireAuth, taskController.deleteTask);
+    this.app.delete('/api/tasks/:id', SecurityMiddleware.requireAuth, taskController.deleteTask);
 
-    // Sync GitHub
-    this.app.post('/api/v1/tasks/sync-github', taskController.syncFromGitHubIssues);
-    this.app.post('/api/tasks/sync-github', taskController.syncFromGitHubIssues);
-    this.app.post('/api/v1/tasks/clear-dummy', taskController.clearDummy);
-    this.app.post('/api/tasks/clear-dummy', taskController.clearDummy);
-    this.app.post('/api/v1/tasks/reset-demo', taskController.resetDemoTasks);
-    this.app.post('/api/tasks/reset-demo', taskController.resetDemoTasks);
+    // Sync GitHub & Admin Actions (Tech Lead Only)
+    this.app.post('/api/v1/tasks/sync-github', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, taskController.syncFromGitHubIssues);
+    this.app.post('/api/tasks/sync-github', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, taskController.syncFromGitHubIssues);
+    this.app.post('/api/v1/tasks/clear-dummy', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, taskController.clearDummy);
+    this.app.post('/api/tasks/clear-dummy', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, taskController.clearDummy);
+    this.app.post('/api/v1/tasks/reset-demo', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, taskController.resetDemoTasks);
+    this.app.post('/api/tasks/reset-demo', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, taskController.resetDemoTasks);
 
     // ==========================================
     // 4. Members API (Leaderboard & Profile)
@@ -158,12 +170,14 @@ export class Application {
     this.app.get('/api/v1/members/:username', memberController.getMemberByUsername);
     this.app.get('/api/members/:username', memberController.getMemberByUsername);
 
-    this.app.post('/api/v1/members', memberController.createMember);
-    this.app.post('/api/members', memberController.createMember);
-    this.app.post('/api/v1/members/sync-github', memberController.syncFromGitHub);
-    this.app.post('/api/members/sync-github', memberController.syncFromGitHub);
-    this.app.post('/api/v1/members/clear-dummy', memberController.clearDummy);
-    this.app.post('/api/members/clear-dummy', memberController.clearDummy);
+    this.app.post('/api/v1/members', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.createMember);
+    this.app.post('/api/members', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.createMember);
+    this.app.patch('/api/v1/members/:username/role', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.updateMemberRole);
+    this.app.patch('/api/members/:username/role', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.updateMemberRole);
+    this.app.post('/api/v1/members/sync-github', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.syncFromGitHub);
+    this.app.post('/api/members/sync-github', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.syncFromGitHub);
+    this.app.post('/api/v1/members/clear-dummy', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.clearDummy);
+    this.app.post('/api/members/clear-dummy', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.clearDummy);
 
     // ==========================================
     // 5. Projects API (Dynamic Multi-Repo Configuration)
@@ -175,17 +189,17 @@ export class Application {
     this.app.get('/api/v1/projects/:id', projectController.getProjectById);
     this.app.get('/api/projects/:id', projectController.getProjectById);
 
-    this.app.post('/api/v1/projects', projectController.createProject);
-    this.app.post('/api/projects', projectController.createProject);
-    this.app.put('/api/v1/projects/:id', projectController.updateProject);
-    this.app.put('/api/projects/:id', projectController.updateProject);
-    this.app.patch('/api/v1/projects/:id', projectController.updateProject);
-    this.app.patch('/api/projects/:id', projectController.updateProject);
+    this.app.post('/api/v1/projects', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.createProject);
+    this.app.post('/api/projects', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.createProject);
+    this.app.put('/api/v1/projects/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.updateProject);
+    this.app.put('/api/projects/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.updateProject);
+    this.app.patch('/api/v1/projects/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.updateProject);
+    this.app.patch('/api/projects/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.updateProject);
 
-    this.app.post('/api/v1/projects/:id/activate', projectController.setActiveProject);
-    this.app.post('/api/projects/:id/activate', projectController.setActiveProject);
-    this.app.delete('/api/v1/projects/:id', projectController.deleteProject);
-    this.app.delete('/api/projects/:id', projectController.deleteProject);
+    this.app.post('/api/v1/projects/:id/activate', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.setActiveProject);
+    this.app.post('/api/projects/:id/activate', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.setActiveProject);
+    this.app.delete('/api/v1/projects/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.deleteProject);
+    this.app.delete('/api/projects/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, projectController.deleteProject);
 
     // ==========================================
     // 6. System API (Health, Logs, Specs)

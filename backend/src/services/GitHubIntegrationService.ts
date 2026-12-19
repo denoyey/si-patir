@@ -23,31 +23,44 @@ export interface IGitHubIssue {
 }
 
 export const OFFICIAL_TEAM_COLLABORATORS = [
-  { name: 'Deni', username: 'denoyey', defaultCommits: 74, defaultTasksDone: 1 },
-  { name: 'Rafli', username: 'muhamadrafli16', defaultCommits: 4, defaultTasksDone: 1 },
-  { name: 'Fatir', username: 'Patirparkerr', defaultCommits: 4, defaultTasksDone: 1 },
-  { name: 'Fajri', username: 'AATTTRAWRRR', defaultCommits: 4, defaultTasksDone: 1 },
+  { name: 'Deni', username: 'denoyey' },
+  { name: 'Rafli', username: 'muhamadrafli16' },
+  { name: 'Fatir', username: 'Patirparkerr' },
+  { name: 'Fajri', username: 'AATTTRAWRRR' },
 ];
+
+import { CommitParserService } from './CommitParserService.js';
 
 export class GitHubIntegrationService {
   private config: EnvironmentConfig;
   private memberRepo: MemberRepository;
   private taskRepo: TaskRepository;
   private logRepo: ActivityLogRepository;
+  private parserService: CommitParserService;
 
   constructor() {
     this.config = EnvironmentConfig.getInstance();
     this.memberRepo = new MemberRepository();
     this.taskRepo = new TaskRepository();
     this.logRepo = new ActivityLogRepository();
+    this.parserService = new CommitParserService();
+  }
+
+  private normalizeRepo(raw?: string): string {
+    const target = raw || this.config.githubRepo;
+    return target
+      .trim()
+      .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+      .replace(/\.git$/i, '')
+      .replace(/^\/+|\/+$/g, '');
   }
 
   /**
    * Mengambil kontributor asli dari repositori GitHub
    * Dilengkapi fallback cerdas ke riwayat git repositori lokal jika GitHub API rate-limited
    */
-  public async fetchContributors(): Promise<IGitHubContributor[]> {
-    const repo = this.config.githubRepo;
+  public async fetchContributors(customRepo?: string): Promise<IGitHubContributor[]> {
+    const repo = this.normalizeRepo(customRepo);
     try {
       const response = await axios.get(`https://api.github.com/repos/${repo}/contributors`, {
         headers: {
@@ -61,6 +74,10 @@ export class GitHubIntegrationService {
       }
     } catch {
       // Fallback ke pembacaan commit nyata lokal jika API GitHub terkena rate-limit
+    }
+
+    if (repo.toLowerCase() !== this.config.githubRepo.toLowerCase()) {
+      return [];
     }
 
     try {
@@ -102,8 +119,8 @@ export class GitHubIntegrationService {
   /**
    * Mengambil issue/PR asli dari repositori GitHub
    */
-  public async fetchIssues(): Promise<IGitHubIssue[]> {
-    const repo = this.config.githubRepo;
+  public async fetchIssues(customRepo?: string): Promise<IGitHubIssue[]> {
+    const repo = this.normalizeRepo(customRepo);
     try {
       const response = await axios.get(`https://api.github.com/repos/${repo}/issues?state=all`, {
         headers: {
@@ -122,48 +139,59 @@ export class GitHubIntegrationService {
   /**
    * Sinkronisasi data kontributor nyata dari GitHub ke dalam Database
    */
-  public async syncRealContributors(): Promise<{ success: boolean; count: number; members: any[] }> {
-    // 1. Bersihkan data dummy lama (Andi, Budi, Citra, Doni)
-    await this.memberRepo.clearDummyMembers();
+  public async syncRealContributors(
+    projectId: number = 1,
+    customRepo?: string
+  ): Promise<{ success: boolean; count: number; members: any[] }> {
+    const targetRepo = customRepo || this.config.githubRepo;
 
-    // 2. Fetch kontributor asli dari GitHub API
-    const contributors = await this.fetchContributors();
+    // 1. Fetch kontributor asli dari GitHub API
+    const contributors = await this.fetchContributors(targetRepo);
     const synced = [];
 
-    // 3. Pastikan 4 kolaborator resmi terdaftar dengan data commit asli GitHub jika ada
-    for (const official of OFFICIAL_TEAM_COLLABORATORS) {
-      const matched = contributors.find(
-        (c) => c.login.toLowerCase() === official.username.toLowerCase()
-      );
-      const commitCount = matched ? matched.contributions : official.defaultCommits;
-      const member = await this.memberRepo.upsertContributor(
-        official.username,
-        commitCount,
-        official.name,
-        official.defaultTasksDone
-      );
-      synced.push(member);
-    }
-
-    // 4. Daftarkan kontributor GitHub lain jika ada di luar tim resmi
-    for (const c of contributors) {
-      const isOfficial = OFFICIAL_TEAM_COLLABORATORS.some(
-        (o) => o.username.toLowerCase() === c.login.toLowerCase()
-      );
-      if (!isOfficial) {
-        const member = await this.memberRepo.upsertContributor(c.login, c.contributions);
+    // 2. Pastikan kolaborator resmi terdaftar dengan data commit asli GitHub (0 jika belum ada di GitHub)
+    if (projectId === 1) {
+      for (const official of OFFICIAL_TEAM_COLLABORATORS) {
+        const matched = contributors.find(
+          (c) => c.login.toLowerCase() === official.username.toLowerCase()
+        );
+        const commitCount = matched ? matched.contributions : 0;
+        const member = await this.memberRepo.upsertContributor(
+          official.username,
+          commitCount,
+          official.name,
+          undefined,
+          projectId
+        );
         synced.push(member);
       }
     }
 
-    // 5. Kalkulasi ulang jumlah tugas yang selesai (tasks_done) murni berdasarkan tabel tasks
-    await this.memberRepo.recalculateTasksDone();
+    // 3. Daftarkan kontributor GitHub dari repositori proyek
+    for (const c of contributors) {
+      const isOfficial =
+        projectId === 1 &&
+        OFFICIAL_TEAM_COLLABORATORS.some((o) => o.username.toLowerCase() === c.login.toLowerCase());
+      if (!isOfficial) {
+        const member = await this.memberRepo.upsertContributor(
+          c.login,
+          c.contributions,
+          undefined,
+          undefined,
+          projectId
+        );
+        synced.push(member);
+      }
+    }
 
-    // 6. Sinkronisasikan riwayat commit nyata dari GitHub ke tabel activity_logs (Live Stream)
-    await this.syncRecentCommitsToLogs();
+    // 4. Kalkulasi ulang jumlah tugas yang selesai (tasks_done) untuk proyek ini
+    await this.memberRepo.recalculateTasksDone(projectId);
+
+    // 5. Sinkronisasikan riwayat commit nyata dari GitHub ke tabel activity_logs
+    await this.syncRecentCommitsToLogs(projectId, targetRepo);
 
     console.log(
-      `[GitHubIntegrationService] Berhasil menyinkronkan ${synced.length} kolaborator asli GitHub untuk ${this.config.githubRepo}`
+      `[GitHubIntegrationService] Berhasil menyinkronkan ${synced.length} kolaborator asli GitHub untuk ${targetRepo} (Project #${projectId})`
     );
     return { success: true, count: synced.length, members: synced };
   }
@@ -171,10 +199,12 @@ export class GitHubIntegrationService {
   /**
    * Mengambil riwayat commit terbaru dari GitHub API / git log lokal
    */
-  public async fetchRecentCommits(): Promise<Array<{ sha: string; author: string; message: string; date: string }>> {
-    const repo = this.config.githubRepo;
+  public async fetchRecentCommits(
+    customRepo?: string
+  ): Promise<Array<{ sha: string; author: string; message: string; date: string }>> {
+    const repo = this.normalizeRepo(customRepo);
     try {
-      const response = await axios.get(`https://api.github.com/repos/${repo}/commits?per_page=15`, {
+      const response = await axios.get(`https://api.github.com/repos/${repo}/commits?per_page=30`, {
         headers: {
           'User-Agent': 'SI-PATIR-Integration-Engine',
           Accept: 'application/vnd.github.v3+json',
@@ -193,8 +223,12 @@ export class GitHubIntegrationService {
       // Fallback ke git log lokal jika API GitHub rate-limited
     }
 
+    if (repo.toLowerCase() !== this.config.githubRepo.toLowerCase()) {
+      return [];
+    }
+
     try {
-      const gitOutput = execSync('git log -n 15 --format="%h|%an|%s|%cI"', {
+      const gitOutput = execSync('git log -n 30 --format="%h|%an|%s|%cI"', {
         encoding: 'utf8',
         timeout: 5000,
       });
@@ -219,22 +253,25 @@ export class GitHubIntegrationService {
   /**
    * Menyinkronkan commit terbaru ke tabel activity_logs jika belum ada
    */
-  public async syncRecentCommitsToLogs(): Promise<number> {
+  public async syncRecentCommitsToLogs(projectId: number = 1, customRepo?: string): Promise<number> {
     try {
-      const commits = await this.fetchRecentCommits();
+      const commits = await this.fetchRecentCommits(customRepo);
       let insertedCount = 0;
-      for (const c of commits) {
-        const taskMatch = c.message.match(/\[done\s+#(TASK-\d+)\]/i) || c.message.match(/#(TASK-\d+)/i);
-        const taskCode = taskMatch ? taskMatch[1].toUpperCase() : '';
+      // Proses dari commit terlama ke terbaru agar urutan ID sejalan dengan waktu
+      for (const c of [...commits].reverse()) {
+        const cleanMsg = this.parserService.sanitizeCommitMessage(c.message);
+        const cleanAuthor = this.parserService.sanitizeAuthor(c.author);
+        const taskCode = this.parserService.extractTaskCode(cleanMsg) || '';
         const eventType = taskCode ? 'TASK_COMPLETED' : 'PUSH_EVENT';
 
         const ok = await this.logRepo.recordIfNew(
           eventType,
-          c.author,
-          c.message,
+          cleanAuthor,
+          cleanMsg,
           taskCode,
           'SUCCESS',
-          c.date
+          c.date,
+          projectId
         );
         if (ok) insertedCount++;
       }

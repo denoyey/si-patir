@@ -8,53 +8,63 @@ export class MemberRepository {
     this.db = DatabaseService.getInstance();
   }
 
-  public async findAll(): Promise<IMember[]> {
+  public async findAll(projectId: number = 1): Promise<IMember[]> {
     if (this.db.isConnected() && this.db.getPool()) {
       try {
         const [rows] = await this.db.getPool()!.query(
-          'SELECT id, name, github_username, total_commits, tasks_done, updated_at FROM members ORDER BY total_commits DESC, tasks_done DESC'
+          'SELECT id, project_id, name, github_username, total_commits, tasks_done, updated_at FROM members WHERE project_id = ? ORDER BY total_commits DESC, tasks_done DESC',
+          [projectId]
         );
         return rows as IMember[];
       } catch (err: any) {
         console.error('[MemberRepository] DB Query Error:', err.message);
       }
     }
-    return [...this.db.getMemoryMembers()].sort((a, b) => b.total_commits - a.total_commits);
+    return [...this.db.getMemoryMembers()]
+      .filter((m) => (m.project_id || 1) === projectId)
+      .sort((a, b) => b.total_commits - a.total_commits);
   }
 
-  public async findByUsername(username: string): Promise<IMember | null> {
+  public async findByUsername(username: string, projectId: number = 1): Promise<IMember | null> {
     const cleanUser = username.trim().replace(/^@/, '');
     if (this.db.isConnected() && this.db.getPool()) {
       try {
         const [rows]: any = await this.db.getPool()!.query(
-          'SELECT * FROM members WHERE LOWER(REPLACE(github_username, "@", "")) = LOWER(?) LIMIT 1',
-          [cleanUser]
+          'SELECT * FROM members WHERE LOWER(REPLACE(github_username, "@", "")) = LOWER(?) AND project_id = ? LIMIT 1',
+          [cleanUser, projectId]
         );
         return rows.length > 0 ? (rows[0] as IMember) : null;
       } catch (err: any) {
         console.error('[MemberRepository] findByUsername error:', err.message);
       }
     }
-    return this.db.getMemoryMembers().find((m) => m.github_username.replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase()) || null;
+    return (
+      this.db
+        .getMemoryMembers()
+        .find(
+          (m) =>
+            m.github_username.replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase() &&
+            (m.project_id || 1) === projectId
+        ) || null
+    );
   }
 
-  public async incrementStats(username: string, incTaskDone: boolean): Promise<void> {
+  public async incrementStats(username: string, incTaskDone: boolean, projectId: number = 1): Promise<void> {
     const cleanUser = username.trim().replace(/^@/, '');
     const taskInc = incTaskDone ? 1 : 0;
-    const officialUsernames = ['denoyey', 'muhamadrafli16', 'patirparkerr', 'aatttrawrrr'];
 
     if (this.db.isConnected() && this.db.getPool()) {
       try {
-        const existing = await this.findByUsername(cleanUser);
+        const existing = await this.findByUsername(cleanUser, projectId);
         if (existing) {
           await this.db.getPool()!.query(
             'UPDATE members SET total_commits = total_commits + 1, tasks_done = tasks_done + ? WHERE id = ?',
             [taskInc, existing.id]
           );
-        } else if (officialUsernames.includes(cleanUser.toLowerCase())) {
+        } else {
           await this.db.getPool()!.query(
-            'INSERT INTO members (name, github_username, total_commits, tasks_done) VALUES (?, ?, 1, ?)',
-            [cleanUser, cleanUser, taskInc]
+            'INSERT INTO members (project_id, name, github_username, total_commits, tasks_done) VALUES (?, ?, ?, 1, ?)',
+            [projectId, cleanUser, cleanUser, taskInc]
           );
         }
         return;
@@ -65,13 +75,18 @@ export class MemberRepository {
 
     // Memory Fallback
     const memoryMembers = this.db.getMemoryMembers();
-    const mem = memoryMembers.find((m) => m.github_username.replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase());
+    const mem = memoryMembers.find(
+      (m) =>
+        m.github_username.replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase() &&
+        (m.project_id || 1) === projectId
+    );
     if (mem) {
       mem.total_commits += 1;
       if (incTaskDone) mem.tasks_done += 1;
-    } else if (officialUsernames.includes(cleanUser.toLowerCase())) {
+    } else {
       memoryMembers.push({
         id: memoryMembers.length + 1,
+        project_id: projectId,
         name: cleanUser,
         github_username: cleanUser,
         total_commits: 1,
@@ -104,17 +119,32 @@ export class MemberRepository {
     this.db.setMemoryMembers(filtered);
   }
 
-  public async recalculateTasksDone(): Promise<void> {
+  public async recalculateTasksDone(projectId?: number): Promise<void> {
     if (this.db.isConnected() && this.db.getPool()) {
       try {
-        await this.db.getPool()!.query(`
-          UPDATE members m
-          SET tasks_done = (
-            SELECT COUNT(*) FROM tasks t
-            WHERE LOWER(REPLACE(t.assignee, '@', '')) = LOWER(REPLACE(m.github_username, '@', ''))
-              AND t.status = 'Done'
-          )
-        `);
+        if (projectId) {
+          await this.db.getPool()!.query(
+            `UPDATE members m
+             SET tasks_done = (
+               SELECT COUNT(*) FROM tasks t
+               WHERE t.project_id = m.project_id
+                 AND LOWER(REPLACE(t.assignee, '@', '')) = LOWER(REPLACE(m.github_username, '@', ''))
+                 AND t.status = 'Done'
+             )
+             WHERE m.project_id = ?`,
+            [projectId]
+          );
+        } else {
+          await this.db.getPool()!.query(`
+            UPDATE members m
+            SET tasks_done = (
+              SELECT COUNT(*) FROM tasks t
+              WHERE t.project_id = m.project_id
+                AND LOWER(REPLACE(t.assignee, '@', '')) = LOWER(REPLACE(m.github_username, '@', ''))
+                AND t.status = 'Done'
+            )
+          `);
+        }
       } catch (err: any) {
         console.error('[MemberRepository] recalculateTasksDone error:', err.message);
       }
@@ -125,13 +155,14 @@ export class MemberRepository {
     username: string,
     contributions: number,
     displayName?: string,
-    tasksDone?: number
+    tasksDone?: number,
+    projectId: number = 1
   ): Promise<IMember> {
     const cleanUser = username.trim().replace(/^@/, '');
     const finalName = displayName || cleanUser;
     if (this.db.isConnected() && this.db.getPool()) {
       try {
-        const existing = await this.findByUsername(cleanUser);
+        const existing = await this.findByUsername(cleanUser, projectId);
         if (existing) {
           const newCommits = contributions;
           const newTasks = tasksDone !== undefined ? tasksDone : existing.tasks_done;
@@ -147,11 +178,12 @@ export class MemberRepository {
           };
         } else {
           const [result]: any = await this.db.getPool()!.query(
-            'INSERT INTO members (name, github_username, total_commits, tasks_done) VALUES (?, ?, ?, ?)',
-            [finalName, cleanUser, contributions, tasksDone || 0]
+            'INSERT INTO members (project_id, name, github_username, total_commits, tasks_done) VALUES (?, ?, ?, ?, ?)',
+            [projectId, finalName, cleanUser, contributions, tasksDone || 0]
           );
           return {
             id: result.insertId,
+            project_id: projectId,
             name: finalName,
             github_username: cleanUser,
             total_commits: contributions,
@@ -164,7 +196,9 @@ export class MemberRepository {
     }
 
     // Memory Fallback
-    let mem = this.db.getMemoryMembers().find((m) => m.github_username.toLowerCase() === username.toLowerCase());
+    const mem = this.db
+      .getMemoryMembers()
+      .find((m) => m.github_username.toLowerCase() === cleanUser.toLowerCase() && (m.project_id || 1) === projectId);
     if (mem) {
       mem.total_commits = contributions;
       if (displayName) mem.name = displayName;
@@ -173,8 +207,9 @@ export class MemberRepository {
     } else {
       const newMember: IMember = {
         id: this.db.getMemoryMembers().length + 1,
+        project_id: projectId,
         name: finalName,
-        github_username: username,
+        github_username: cleanUser,
         total_commits: contributions,
         tasks_done: tasksDone || 0,
       };
@@ -183,18 +218,19 @@ export class MemberRepository {
     }
   }
 
-  public async createMember(name: string, username: string): Promise<IMember | null> {
+  public async createMember(name: string, username: string, projectId: number = 1): Promise<IMember | null> {
     const cleanName = name.trim();
     const cleanUser = username.trim().replace(/^@/, '');
 
     if (this.db.isConnected() && this.db.getPool()) {
       try {
         const [result]: any = await this.db.getPool()!.query(
-          'INSERT INTO members (name, github_username, total_commits, tasks_done) VALUES (?, ?, 0, 0)',
-          [cleanName, cleanUser]
+          'INSERT INTO members (project_id, name, github_username, total_commits, tasks_done) VALUES (?, ?, ?, 0, 0)',
+          [projectId, cleanName, cleanUser]
         );
         return {
           id: result.insertId,
+          project_id: projectId,
           name: cleanName,
           github_username: cleanUser,
           total_commits: 0,
@@ -208,6 +244,7 @@ export class MemberRepository {
 
     const newMem: IMember = {
       id: this.db.getMemoryMembers().length + 1,
+      project_id: projectId,
       name: cleanName,
       github_username: cleanUser,
       total_commits: 0,

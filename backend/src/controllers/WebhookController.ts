@@ -36,14 +36,22 @@ export class WebhookController {
     const signature = req.headers['x-hub-signature-256'] as string | undefined;
     const rawBody = JSON.stringify(req.body);
 
-    // 1. Signature Security Verification (Timing Attack Protection)
-    if (!this.securityService.verifyGitHubSignature(rawBody, signature)) {
+    const payload = req.body;
+    // Identify project by payload repo or active project fallback BEFORE signature check so each project can use its own webhook secret
+    const repoFullName = payload?.repository?.full_name;
+    let targetProject = repoFullName ? await this.projectRepo.findByRepo(repoFullName) : null;
+    if (!targetProject) {
+      targetProject = await this.projectRepo.findActive();
+    }
+
+    // 1. Signature Security Verification (Timing Attack Protection, per-project secret aware)
+    if (!this.securityService.verifyGitHubSignature(rawBody, signature, targetProject?.github_webhook_secret)) {
       console.warn('[WebhookController] Permintaan ditolak: Signature HMAC tidak valid!');
       res.status(401).json({ success: false, error: 'Unauthorized: Invalid signature' });
       return;
     }
 
-    const payload = req.body;
+    const projectId = targetProject?.id || 1;
     const commits = payload.commits || (payload.message ? [payload] : []);
 
     if (!Array.isArray(commits) || commits.length === 0) {
@@ -51,18 +59,11 @@ export class WebhookController {
       return;
     }
 
-    // Identify project by payload repo or active project fallback
-    const repoFullName = payload.repository?.full_name;
-    let targetProject = repoFullName ? await this.projectRepo.findByRepo(repoFullName) : null;
-    if (!targetProject) {
-      targetProject = await this.projectRepo.findActive();
-    }
-
     const discordWebhookUrl = targetProject?.discord_webhook_url;
 
     for (const commit of commits) {
       const rawMsg = commit.message || '';
-      const rawAuthor = commit.author?.username || commit.author?.name || payload.pusher?.name || 'unknown_dev';
+      const rawAuthor = commit.author?.username || payload.pusher?.name || commit.author?.name || 'unknown_dev';
       const commitUrl = commit.url || '';
 
       const commitMsg = this.parserService.sanitizeCommitMessage(rawMsg);
@@ -70,17 +71,18 @@ export class WebhookController {
       const taskCode = this.parserService.extractTaskCode(commitMsg);
 
       if (taskCode) {
-        console.log(`[WebhookController] 🎯 Terdeteksi task close: [${taskCode}] oleh @${author}`);
+        console.log(`[WebhookController] 🎯 Terdeteksi task close: [${taskCode}] oleh @${author} (Project #${projectId})`);
 
-        const task = await this.taskRepo.findByCode(taskCode);
+        const task = await this.taskRepo.findByCode(taskCode, projectId);
         const taskTitle = task ? task.title : 'Integrasi Fitur Proyek';
         const oldStatus = task ? task.status : 'In Progress';
+        const wasAlreadyDone = task?.status === 'Done';
 
         // Validasi Otoritas & Kepemilikan Tugas (Task Ownership Validation)
         if (task && task.assignee && task.assignee.toLowerCase().trim() !== author.toLowerCase().trim()) {
           console.warn(`[WebhookController] ⚠️ Validasi Akses Gagal: Commit @${author} mencoba menutup tugas #${taskCode} milik @${task.assignee}.`);
-          await this.logRepo.record('SYSTEM_ALERT', author, commitMsg, taskCode, 'FAILED');
-          await this.memberRepo.incrementStats(author, false);
+          await this.logRepo.record('SYSTEM_ALERT', author, commitMsg, taskCode, 'FAILED', projectId);
+          await this.memberRepo.incrementStats(author, false, projectId);
 
           await this.discordService.sendCommitPush({
             developer: author,
@@ -90,6 +92,7 @@ export class WebhookController {
 
           this.io.emit('activity_update', {
             type: 'COMMIT_PUSHED',
+            projectId,
             author,
             commitMsg: `${commitMsg} ⚠️ [Tugas #${taskCode} tidak ditutup: ditugaskan ke @${task.assignee}]`,
             commitUrl,
@@ -99,9 +102,9 @@ export class WebhookController {
         }
 
         // Update Repositories
-        await this.taskRepo.updateStatus(taskCode, 'Done');
-        await this.memberRepo.incrementStats(author, true);
-        await this.logRepo.record('TASK_COMPLETED', author, commitMsg, taskCode, 'SUCCESS');
+        await this.taskRepo.updateStatus(taskCode, 'Done', projectId);
+        await this.memberRepo.incrementStats(author, !wasAlreadyDone, projectId);
+        await this.logRepo.record('TASK_COMPLETED', author, commitMsg, taskCode, 'SUCCESS', projectId);
 
         // Discord Notification
         await this.discordService.sendTaskCompletion({
@@ -117,6 +120,7 @@ export class WebhookController {
         // Real-time Event to Frontend Dashboard
         this.io.emit('activity_update', {
           type: 'TASK_COMPLETED',
+          projectId,
           author,
           taskCode,
           taskTitle,
@@ -126,8 +130,8 @@ export class WebhookController {
         });
       } else {
         // Regular commit
-        await this.memberRepo.incrementStats(author, false);
-        await this.logRepo.record('PUSH_EVENT', author, commitMsg, '', 'SUCCESS');
+        await this.memberRepo.incrementStats(author, false, projectId);
+        await this.logRepo.record('PUSH_EVENT', author, commitMsg, '', 'SUCCESS', projectId);
 
         // Notifikasi commit reguler ke Discord
         await this.discordService.sendCommitPush({
@@ -138,6 +142,7 @@ export class WebhookController {
 
         this.io.emit('activity_update', {
           type: 'COMMIT_PUSHED',
+          projectId,
           author,
           commitMsg,
           commitUrl,
@@ -154,8 +159,9 @@ export class WebhookController {
   };
 
   public handleSimulate = async (req: Request, res: Response): Promise<void> => {
-    const activeProject = await this.projectRepo.findActive();
-    const currentRepo = activeProject?.github_repo || this.config.githubRepo;
+    const projectId = await this.projectRepo.resolveProjectId(req.body?.projectId ?? req.query?.projectId);
+    const targetProject = (await this.projectRepo.findById(projectId)) || (await this.projectRepo.findActive());
+    const currentRepo = targetProject?.github_repo || this.config.githubRepo;
     const defaultDev = currentRepo.split('/')[0] || 'denoyey';
     const { developer, message, commitMsg: reqCommitMsg, command } = req.body;
     const rawMsg = message || reqCommitMsg || command || 'Update fitur via terminal simulator';
@@ -163,13 +169,12 @@ export class WebhookController {
     const commitMsg = this.parserService.sanitizeCommitMessage(rawMsg);
     const taskCode = req.body.taskCode || this.parserService.extractTaskCode(commitMsg);
 
-    const discordWebhookUrl = activeProject?.discord_webhook_url;
+    const discordWebhookUrl = targetProject?.discord_webhook_url;
 
-    // Syarat penentuan author penguji commit:
-    // 1. Jika developer dikirim eksplisit oleh klien/UI
-    // 2. Jika tidak ada dan pesan memuat taskCode, deteksi otomatis assignee kartu tugas di database
-    // 3. Fallback ke default repository owner
-    let targetAuthor = developer ? this.parserService.sanitizeAuthor(developer) : '';
+    // Authoritative author dari sesi login terverifikasi (atau fallback untuk mode internal)
+    let targetAuthor = req.authUser?.username
+      ? this.parserService.sanitizeAuthor(req.authUser.username)
+      : (developer ? this.parserService.sanitizeAuthor(developer) : '');
 
     if (!targetAuthor && taskCode) {
       const task = await this.taskRepo.findByCode(taskCode);
@@ -189,7 +194,7 @@ export class WebhookController {
     const shouldNotifyDiscord = req.body.notifyDiscord !== false;
 
     if (taskCode) {
-      const task = await this.taskRepo.findByCode(taskCode);
+      const task = await this.taskRepo.findByCode(taskCode, projectId);
 
       if (!task) {
         res.status(404).json({
@@ -211,10 +216,11 @@ export class WebhookController {
       }
 
       const taskTitle = task.title || 'Integrasi Fitur';
+      const wasAlreadyDone = task.status === 'Done';
 
-      await this.taskRepo.updateStatus(taskCode, 'Done');
-      await this.memberRepo.incrementStats(author, true);
-      await this.logRepo.record('TASK_COMPLETED', author, commitMsg, taskCode, 'SUCCESS');
+      await this.taskRepo.updateStatus(taskCode, 'Done', projectId);
+      await this.memberRepo.incrementStats(author, !wasAlreadyDone, projectId);
+      await this.logRepo.record('TASK_COMPLETED', author, commitMsg, taskCode, 'SUCCESS', projectId);
 
       // Kirim notifikasi Discord jika penyelesaian tugas nyata (default true)
       if (shouldNotifyDiscord) {
@@ -229,6 +235,7 @@ export class WebhookController {
 
       this.io.emit('activity_update', {
         type: 'TASK_COMPLETED',
+        projectId,
         author,
         taskCode,
         taskTitle,
@@ -237,8 +244,8 @@ export class WebhookController {
         time: new Date().toLocaleTimeString('id-ID'),
       });
     } else {
-      await this.memberRepo.incrementStats(author, false);
-      await this.logRepo.record('PUSH_EVENT', author, commitMsg, '', 'SUCCESS');
+      await this.memberRepo.incrementStats(author, false, projectId);
+      await this.logRepo.record('PUSH_EVENT', author, commitMsg, '', 'SUCCESS', projectId);
 
       // Kirim notifikasi Discord untuk commit reguler / spam test (default true)
       if (shouldNotifyDiscord) {
@@ -251,6 +258,7 @@ export class WebhookController {
 
       this.io.emit('activity_update', {
         type: 'COMMIT_PUSHED',
+        projectId,
         author,
         commitMsg,
         commitUrl,

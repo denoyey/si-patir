@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 export class EnvironmentConfig {
@@ -15,6 +16,7 @@ export class EnvironmentConfig {
   public readonly discordWebhookUrl: string;
   public readonly githubWebhookSecret: string;
   public readonly githubRepo: string;
+  public readonly authSecret: string;
   public readonly corsOrigins: string[];
 
   private constructor() {
@@ -37,6 +39,10 @@ export class EnvironmentConfig {
     this.discordWebhookUrl = process.env.DISCORD_WEBHOOK_URL || '';
     this.githubWebhookSecret = process.env.GITHUB_WEBHOOK_SECRET || 'sipatir_secret_123';
     this.githubRepo = process.env.GITHUB_REPO || 'denoyey/si-patir';
+    this.authSecret =
+      process.env.AUTH_SECRET ||
+      process.env.JWT_SECRET ||
+      crypto.createHmac('sha256', this.githubWebhookSecret).update('sipatir-session-signing-key').digest('hex');
 
     // CORS Whitelist
     const rawOrigins = process.env.CORS_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000';

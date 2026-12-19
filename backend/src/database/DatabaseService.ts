@@ -12,31 +12,21 @@ export class DatabaseService {
   private memoryProjects: IProject[] = [];
 
   private memoryMembers: IMember[] = [
-    { id: 1, name: 'Deni', github_username: 'denoyey', total_commits: 74, tasks_done: 1 },
-    { id: 2, name: 'Fatir', github_username: 'Patirparkerr', total_commits: 4, tasks_done: 1 },
-    { id: 3, name: 'Rafli', github_username: 'muhamadrafli16', total_commits: 4, tasks_done: 1 },
-    { id: 4, name: 'Fajri', github_username: 'AATTTRAWRRR', total_commits: 4, tasks_done: 1 },
+    { id: 1, project_id: 1, name: 'Deni', github_username: 'denoyey', total_commits: 0, tasks_done: 0 },
+    { id: 2, project_id: 1, name: 'Fatir', github_username: 'Patirparkerr', total_commits: 0, tasks_done: 0 },
+    { id: 3, project_id: 1, name: 'Rafli', github_username: 'muhamadrafli16', total_commits: 0, tasks_done: 0 },
+    { id: 4, project_id: 1, name: 'Fajri', github_username: 'AATTTRAWRRR', total_commits: 0, tasks_done: 0 },
   ];
 
   private memoryTasks: ITask[] = [
-    { id: 1, task_code: 'TASK-01', title: 'Buat Database & Skema User', status: 'Done', assignee: 'denoyey' },
-    { id: 2, task_code: 'TASK-02', title: 'Integrasi Basis Data & Task State Engine', status: 'Done', assignee: 'Patirparkerr' },
-    { id: 3, task_code: 'TASK-03', title: 'Desain Layout Dashboard & UI Realtime', status: 'Done', assignee: 'muhamadrafli16' },
-    { id: 4, task_code: 'TASK-04', title: 'Setup Webhook Handler & Logger HMAC', status: 'Done', assignee: 'denoyey' },
-    { id: 5, task_code: 'TASK-05', title: 'Testing Otomasi QA & Security Rate Limiter', status: 'In Progress', assignee: 'AATTTRAWRRR' },
+    { id: 1, project_id: 1, task_code: 'TASK-01', title: 'Buat Database & Skema User', status: 'To Do', assignee: 'denoyey' },
+    { id: 2, project_id: 1, task_code: 'TASK-02', title: 'Integrasi Basis Data & Task State Engine', status: 'To Do', assignee: 'Patirparkerr' },
+    { id: 3, project_id: 1, task_code: 'TASK-03', title: 'Desain Layout Dashboard & UI Realtime', status: 'To Do', assignee: 'muhamadrafli16' },
+    { id: 4, project_id: 1, task_code: 'TASK-04', title: 'Setup Webhook Handler & Logger HMAC', status: 'To Do', assignee: 'denoyey' },
+    { id: 5, project_id: 1, task_code: 'TASK-05', title: 'Testing Otomasi QA & Security Rate Limiter', status: 'To Do', assignee: 'AATTTRAWRRR' },
   ];
 
-  private memoryLogs: IActivityLog[] = [
-    {
-      id: 1,
-      event_type: 'PUSH_EVENT',
-      author: 'system',
-      commit_message: 'SI-PATIR Secure Subsystem Initialized',
-      task_code: '',
-      status: 'SUCCESS',
-      created_at: new Date().toISOString(),
-    },
-  ];
+  private memoryLogs: IActivityLog[] = [];
 
   private constructor() {
     this.config = EnvironmentConfig.getInstance();
@@ -101,15 +91,18 @@ export class DatabaseService {
   private async runMigrations(): Promise<void> {
     if (!this.pool) return;
 
-    // Prepared DDL with constraints and indexes
+    // Prepared DDL with constraints and indexes (Multi-Project Scoped)
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS members (
         id INT AUTO_INCREMENT PRIMARY KEY,
+        project_id INT NOT NULL DEFAULT 1,
         name VARCHAR(100) NOT NULL,
-        github_username VARCHAR(100) NOT NULL UNIQUE,
+        github_username VARCHAR(100) NOT NULL,
         total_commits INT DEFAULT 0,
         tasks_done INT DEFAULT 0,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uniq_project_member (project_id, github_username),
+        INDEX idx_members_project (project_id),
         INDEX idx_commits (total_commits DESC),
         INDEX idx_username (github_username)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -118,11 +111,14 @@ export class DatabaseService {
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS tasks (
         id INT AUTO_INCREMENT PRIMARY KEY,
-        task_code VARCHAR(50) NOT NULL UNIQUE,
+        project_id INT NOT NULL DEFAULT 1,
+        task_code VARCHAR(50) NOT NULL,
         title VARCHAR(255) NOT NULL,
         status ENUM('To Do', 'In Progress', 'Done') DEFAULT 'To Do',
         assignee VARCHAR(100),
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uniq_project_task (project_id, task_code),
+        INDEX idx_tasks_project (project_id),
         INDEX idx_task_code (task_code)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
@@ -130,12 +126,14 @@ export class DatabaseService {
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS activity_logs (
         id INT AUTO_INCREMENT PRIMARY KEY,
+        project_id INT NOT NULL DEFAULT 1,
         event_type VARCHAR(50) NOT NULL,
         author VARCHAR(100) NOT NULL,
         commit_message TEXT NOT NULL,
         task_code VARCHAR(50),
         status VARCHAR(50) NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_logs_project (project_id, id DESC),
         INDEX idx_created (created_at DESC),
         INDEX idx_task_created (task_code, created_at DESC),
         INDEX idx_author_created (author, created_at DESC),
@@ -143,6 +141,9 @@ export class DatabaseService {
         INDEX idx_commit_msg (commit_message(100))
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
+
+    // Migrate existing single-project tables to multi-project schema safely
+    await this.ensureMultiProjectColumns();
 
     // Tuning Indeks Query untuk performa pencatatan ribuan log aktivitas (Task 3.8)
     try {
@@ -181,6 +182,19 @@ export class DatabaseService {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        username VARCHAR(64) NOT NULL UNIQUE,
+        name VARCHAR(100) NOT NULL,
+        role ENUM('lead', 'member') NOT NULL DEFAULT 'member',
+        password_hash VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_users_username (username)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
     // Seed defaults if empty
     const [projectCount]: any = await this.pool.query('SELECT COUNT(*) as count FROM projects');
     if (projectCount[0].count === 0) {
@@ -202,8 +216,8 @@ export class DatabaseService {
     if (memberCount[0].count === 0) {
       for (const m of this.memoryMembers) {
         await this.pool.query(
-          'INSERT INTO members (name, github_username, total_commits, tasks_done) VALUES (?, ?, ?, ?)',
-          [m.name, m.github_username, m.total_commits, m.tasks_done]
+          'INSERT INTO members (project_id, name, github_username, total_commits, tasks_done) VALUES (?, ?, ?, ?, ?)',
+          [m.project_id || 1, m.name, m.github_username, m.total_commits, m.tasks_done]
         );
       }
     }
@@ -212,9 +226,60 @@ export class DatabaseService {
     if (taskCount[0].count === 0) {
       for (const t of this.memoryTasks) {
         await this.pool.query(
-          'INSERT INTO tasks (task_code, title, status, assignee) VALUES (?, ?, ?, ?)',
-          [t.task_code, t.title, t.status, t.assignee]
+          'INSERT INTO tasks (project_id, task_code, title, status, assignee) VALUES (?, ?, ?, ?, ?)',
+          [t.project_id || 1, t.task_code, t.title, t.status, t.assignee]
         );
+      }
+    }
+  }
+
+  private async ensureMultiProjectColumns(): Promise<void> {
+    if (!this.pool) return;
+    const migrations: Array<{ table: string; checkCol: string; alterSql: string[] }> = [
+      {
+        table: 'members',
+        checkCol: 'project_id',
+        alterSql: [
+          'ALTER TABLE members ADD COLUMN project_id INT NOT NULL DEFAULT 1 AFTER id',
+          'ALTER TABLE members DROP INDEX github_username',
+          'ALTER TABLE members ADD UNIQUE KEY uniq_project_member (project_id, github_username)',
+          'ALTER TABLE members ADD INDEX idx_members_project (project_id)',
+        ],
+      },
+      {
+        table: 'tasks',
+        checkCol: 'project_id',
+        alterSql: [
+          'ALTER TABLE tasks ADD COLUMN project_id INT NOT NULL DEFAULT 1 AFTER id',
+          'ALTER TABLE tasks DROP INDEX task_code',
+          'ALTER TABLE tasks ADD UNIQUE KEY uniq_project_task (project_id, task_code)',
+          'ALTER TABLE tasks ADD INDEX idx_tasks_project (project_id)',
+        ],
+      },
+      {
+        table: 'activity_logs',
+        checkCol: 'project_id',
+        alterSql: [
+          'ALTER TABLE activity_logs ADD COLUMN project_id INT NOT NULL DEFAULT 1 AFTER id',
+          'ALTER TABLE activity_logs ADD INDEX idx_logs_project (project_id, id DESC)',
+        ],
+      },
+    ];
+
+    for (const m of migrations) {
+      try {
+        const [cols]: any = await this.pool.query(`SHOW COLUMNS FROM \`${m.table}\` LIKE ?`, [m.checkCol]);
+        if (!cols || cols.length === 0) {
+          for (const sql of m.alterSql) {
+            try {
+              await this.pool.query(sql);
+            } catch (sqlErr: any) {
+              console.warn(`[DatabaseService] Migration notice (${m.table}): ${sqlErr.message}`);
+            }
+          }
+        }
+      } catch (err: any) {
+        console.warn(`[DatabaseService] Column check notice (${m.table}): ${err.message}`);
       }
     }
   }

@@ -50,14 +50,16 @@ SI-PATIR menggunakan arsitektur penyimpanan bertingkat ganda (*Dual-Tier Storage
 
 ## 3. Skema Rinci Tabel Basis Data
 
-### 3.1 Tabel `members` (Statistik Anggota Tim)
-Menyimpan profil anggota tim pengembang dan akumulasi metrik kontribusi kode.
+### 3.1 Tabel `members` (Statistik Anggota Tim per Proyek)
+Menyimpan profil anggota tim pengembang dan akumulasi metrik kontribusi kode yang terisolasi berdasarkan `project_id`.
 
 ```sql
 CREATE TABLE IF NOT EXISTS members (
   id INT AUTO_INCREMENT PRIMARY KEY,
+  project_id INT NOT NULL DEFAULT 1,
   name VARCHAR(100) NOT NULL,
-  github_username VARCHAR(100) NOT NULL UNIQUE,
+  github_username VARCHAR(100) NOT NULL,
+  UNIQUE KEY uniq_project_member (project_id, github_username),
   total_commits INT DEFAULT 0,
   tasks_done INT DEFAULT 0,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

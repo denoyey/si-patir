@@ -9,10 +9,8 @@ import {
   GitCommit,
   CheckCircle2,
   RefreshCw,
-  Terminal,
   Trophy,
   CheckSquare,
-  Database,
   Search,
   Activity,
   ShieldCheck,
@@ -25,16 +23,16 @@ import {
   ChevronRight,
   ChevronDown,
   ChevronUp,
-  Copy,
   Code2,
-  Play,
   FolderGit2,
   MoreVertical,
   Maximize2,
   Workflow,
-  UserCheck,
-  Check,
-  RotateCcw,
+  AlertCircle,
+  Lock,
+  LogOut,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { useNavbarVisibility } from '../services/scroll/hooks/useNavbarVisibility';
@@ -55,6 +53,7 @@ interface Member {
   github_username: string;
   total_commits: number;
   tasks_done: number;
+  role?: 'lead' | 'member';
 }
 
 interface Task {
@@ -109,7 +108,8 @@ export function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'In Progress' | 'Done' | 'To Do'>('ALL');
   const [isSyncingGitHub, setIsSyncingGitHub] = useState(false);
-  const [activeToast, setActiveToast] = useState<{ title: string; desc: string } | null>(null);
+  const [activeToast, setActiveToast] = useState<{ title: string; desc?: string; variant?: 'success' | 'error' } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Filament v5 Data Table Pagination State
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -124,9 +124,8 @@ export function DashboardPage() {
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
 
-  // Live Webhook Stream Search, Filter & Progressive Display State (Point 2.9)
+  // Live Webhook Stream Search & Progressive Display State
   const [logSearchQuery, setLogSearchQuery] = useState('');
-  const [logAuthorFilter, setLogAuthorFilter] = useState<string>('ALL');
   const [visibleLogCount, setVisibleLogCount] = useState<number>(5);
   const [showAllLogsModal, setShowAllLogsModal] = useState(false);
   const [expandedLogIds, setExpandedLogIds] = useState<Record<number, boolean>>({});
@@ -134,6 +133,7 @@ export function DashboardPage() {
   // Active filter for developer in Leaderboard
   const [selectedAssignee, setSelectedAssignee] = useState<string | null>(null);
   const [updatingTaskId, setUpdatingTaskId] = useState<number | null>(null);
+  const [teamViewMode, setTeamViewMode] = useState<'table' | 'chart'>('table');
 
   // Form states
   const [newTaskCode, setNewTaskCode] = useState('');
@@ -143,32 +143,41 @@ export function DashboardPage() {
 
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberUsername, setNewMemberUsername] = useState('');
+  const [newMemberRole, setNewMemberRole] = useState<'lead' | 'member'>('member');
+  const [newMemberPassword, setNewMemberPassword] = useState('');
 
-  // Active Developer Profile Session State
-  const [currentUser, setCurrentUser] = useState<string>(() => {
+  // Authenticated Developer Session State (Bearer Token)
+  const [authToken, setAuthToken] = useState<string | null>(() => {
     try {
-      return localStorage.getItem('sipatir_active_user') || 'denoyey';
+      return localStorage.getItem('sipatir_auth_token');
     } catch {
-      return 'denoyey';
+      return null;
     }
   });
+  const [authUser, setAuthUser] = useState<{ username: string; name: string; role: 'lead' | 'member' } | null>(() => {
+    try {
+      const raw = localStorage.getItem('sipatir_auth_user');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem('sipatir_auth_token'));
+    } catch {
+      return false;
+    }
+  });
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+
+  const currentUser = authUser?.username || 'denoyey';
+  const isTechLead = authUser?.role === 'lead' || currentUser.toLowerCase() === 'denoyey';
   const [showSwitchUserModal, setShowSwitchUserModal] = useState<boolean>(false);
-
-  // Integrated Web Git Terminal State
-  const [selectedTerminalAuthor, setSelectedTerminalAuthor] = useState<string>(() => {
-    try {
-      return localStorage.getItem('sipatir_active_user') || 'denoyey';
-    } catch {
-      return 'denoyey';
-    }
-  });
-  const [terminalCommand, setTerminalCommand] = useState<string>(
-    'git commit -m "Selesaikan implementasi fitur [done #TASK-02]"'
-  );
-  const [isTerminalSubmitting, setIsTerminalSubmitting] = useState(false);
-  const [terminalOutput, setTerminalOutput] = useState<string>(
-    'Terminal siap. Ketik perintah commit di bawah.'
-  );
 
   // Sync & Mobile Dropdown States
   const [isSyncMenuOpen, setIsSyncMenuOpen] = useState(false);
@@ -206,17 +215,24 @@ export function DashboardPage() {
 
   useBodyScrollLock(isAnyModalOpen);
 
-  // Fetch initial system state
-  const refreshData = async () => {
+  // Fetch initial system state (scoped to active project)
+  const refreshData = async (explicitProjectId?: number) => {
     try {
-      const [membersRes, tasksRes, logsRes, statusRes, projectsRes, activeProjRes] = await Promise.all([
-        axios.get('/api/members'),
-        axios.get('/api/tasks'),
-        axios.get('/api/logs'),
-        axios.get('/api/status'),
+      const [projectsRes, activeProjRes, statusRes] = await Promise.all([
         axios.get('/api/v1/projects').catch(() => ({ data: { projects: [] } })),
         axios.get('/api/v1/projects/active').catch(() => ({ data: { project: null } })),
+        axios.get('/api/status'),
       ]);
+
+      const resolvedProject = activeProjRes.data?.project || activeProject;
+      const projectId = explicitProjectId ?? resolvedProject?.id ?? 1;
+
+      const [membersRes, tasksRes, logsRes] = await Promise.all([
+        axios.get(`/api/members?projectId=${projectId}`),
+        axios.get(`/api/tasks?projectId=${projectId}`),
+        axios.get(`/api/logs?projectId=${projectId}`),
+      ]);
+
       setMembers(membersRes.data);
       setTasks(tasksRes.data);
       setLogs(logsRes.data);
@@ -232,14 +248,17 @@ export function DashboardPage() {
     }
   };
 
-  const handleShowToast = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
-    setActiveToast({
-      title: type === 'error' ? 'Kesalahan Proyek' : 'Konfigurasi Proyek',
-      desc: message,
-    });
-    setTimeout(() => setActiveToast(null), 4000);
+  const showToast = (title: string, desc?: string, variant: 'success' | 'error' = 'success', duration = 3500) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setActiveToast({ title, desc, variant });
+    toastTimerRef.current = setTimeout(() => setActiveToast(null), duration);
   };
 
+  const handleShowToast = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
+    showToast(type === 'error' ? 'Gagal' : 'Berhasil', message, type === 'error' ? 'error' : 'success');
+  };
+
+  // Keep axios Authorization header synced with authToken
   useEffect(() => {
     refreshData();
 
@@ -252,29 +271,13 @@ export function DashboardPage() {
 
     socket.on('activity_update', (event) => {
       if (event.type === 'TASK_COMPLETED') {
-        setActiveToast({
-          title: `Tugas #${event.taskCode} Selesai`,
-          desc: `@${event.author || 'tim'} menutup tugas via commit. Database & Discord terupdate.`,
-        });
-        setTimeout(() => setActiveToast(null), 4500);
+        showToast(`Tugas #${event.taskCode} selesai`, `Ditutup oleh @${event.author || 'tim'}.`);
       } else if (event.type === 'TASK_STATUS_UPDATED') {
-        setActiveToast({
-          title: `Status #${event.taskCode} Diperbarui`,
-          desc: `Status berhasil diubah ke "${event.status}" & tersimpan ke Database.`,
-        });
-        setTimeout(() => setActiveToast(null), 3500);
+        showToast(`Status #${event.taskCode} diubah`, `Status: ${event.status}`);
       } else if (event.type === 'TASK_CREATED') {
-        setActiveToast({
-          title: `Tugas Baru #${event.taskCode}`,
-          desc: `"${event.title}" berhasil ditambahkan ke sistem.`,
-        });
-        setTimeout(() => setActiveToast(null), 3500);
+        showToast(`Tugas #${event.taskCode} ditambahkan`, event.title);
       } else if (event.author && event.commitMsg) {
-        setActiveToast({
-          title: 'Commit Baru Diterima',
-          desc: `@${event.author}: "${event.commitMsg}"`,
-        });
-        setTimeout(() => setActiveToast(null), 4000);
+        showToast(`Commit dari @${event.author}`, event.commitMsg);
       }
       refreshData();
       streamContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -317,40 +320,22 @@ export function DashboardPage() {
     return filteredTasks.slice(startIndex, startIndex + perPage);
   }, [filteredTasks, startIndex, perPage]);
 
-  // Unique authors & counts for Live Stream filtering (Point 2.9)
-  const logAuthors = useMemo(() => {
-    const set = new Set<string>();
-    members.forEach((m) => set.add(m.github_username));
-    logs.forEach((l) => set.add(l.author));
-    return Array.from(set).filter(Boolean);
-  }, [members, logs]);
+  // Scope logs: all project members can view the active project's webhook & commit stream
+  const sessionLogs = logs;
 
-  const logAuthorCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    logs.forEach((l) => {
-      const key = l.author.toLowerCase();
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    });
-    return counts;
-  }, [logs]);
-
-  // Filtered Live Webhook Activity Stream (Point 2.9)
+  // Filtered Live Webhook Activity Stream
   const filteredLogs = useMemo(() => {
-    return logs.filter((log) => {
+    return sessionLogs.filter((log) => {
       const q = logSearchQuery.trim().toLowerCase();
-      const matchSearch =
+      return (
         !q ||
         log.commit_message.toLowerCase().includes(q) ||
         log.author.toLowerCase().includes(q) ||
         log.event_type.toLowerCase().includes(q) ||
-        (log.task_code && log.task_code.toLowerCase().includes(q));
-
-      const matchAuthor =
-        logAuthorFilter === 'ALL' || log.author.toLowerCase() === logAuthorFilter.toLowerCase();
-
-      return matchSearch && matchAuthor;
+        (log.task_code && log.task_code.toLowerCase().includes(q))
+      );
     });
-  }, [logs, logSearchQuery, logAuthorFilter]);
+  }, [sessionLogs, logSearchQuery]);
 
   const displayedLogs = useMemo(() => {
     return filteredLogs.slice(0, visibleLogCount);
@@ -374,18 +359,10 @@ export function DashboardPage() {
       const res = await axios.patch(`/api/v1/tasks/${taskId}`, data, {
         headers: { 'x-actor-user': currentUser },
       });
-      setActiveToast({
-        title: 'Tugas Berhasil Diperbarui',
-        desc: res.data?.message || `Detail tugas #${taskId} berhasil disimpan.`,
-      });
-      setTimeout(() => setActiveToast(null), 3500);
+      showToast('Tugas diperbarui', res.data?.message || 'Perubahan disimpan.');
       await refreshData();
     } catch (err: any) {
-      setActiveToast({
-        title: 'Gagal Memperbarui Tugas',
-        desc: err.response?.data?.error || err.message,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast('Gagal memperbarui tugas', err.response?.data?.error || err.message, 'error');
     }
   };
 
@@ -398,6 +375,7 @@ export function DashboardPage() {
   }, [members, tasks]);
 
   // Reactive GSAP Animations for Dynamic Metric Changes
+  // Keep axios Authorization header synced with authToken
   useEffect(() => {
     if (totalCommitsRef.current) {
       engine.animateStatCounter(totalCommitsRef.current, metrics.totalCommits);
@@ -414,12 +392,14 @@ export function DashboardPage() {
   }, [metrics, engine]);
 
   // GSAP Modal Entrance Effects
+  // Keep axios Authorization header synced with authToken
   useEffect(() => {
     if (showAddTaskModal && modalTaskRef.current && modalTaskBackdropRef.current) {
       engine.animateModalEntrance(modalTaskRef.current, modalTaskBackdropRef.current);
     }
   }, [showAddTaskModal, engine]);
 
+  // Keep axios Authorization header synced with authToken
   useEffect(() => {
     if (showAddMemberModal && modalMemberRef.current && modalMemberBackdropRef.current) {
       engine.animateModalEntrance(modalMemberRef.current, modalMemberBackdropRef.current);
@@ -427,6 +407,7 @@ export function DashboardPage() {
   }, [showAddMemberModal, engine]);
 
   // GSAP Toast Entrance Effect
+  // Keep axios Authorization header synced with authToken
   useEffect(() => {
     if (activeToast && toastRef.current) {
       engine.animateToastEntrance(toastRef.current);
@@ -434,6 +415,7 @@ export function DashboardPage() {
   }, [activeToast, engine]);
 
   // Dropdown Click-Outside & Keyboard Escape Handler (Sync, Mobile Menu)
+  // Keep axios Authorization header synced with authToken
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       const target = event.target as Node;
@@ -467,12 +449,10 @@ export function DashboardPage() {
   const handleSyncGitHub = async () => {
     setIsSyncingGitHub(true);
     try {
-      const res = await axios.post('/api/members/sync-github');
-      setActiveToast({
-        title: 'GitHub Synced',
-        desc: res.data.message || 'Kontributor nyata dari repositori berhasil disinkronkan.',
+      const res = await axios.post('/api/members/sync-github', {
+        projectId: activeProject?.id || 1,
       });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast('Kontributor tersinkron', res.data.message || 'Data kontributor GitHub diperbarui.');
       await refreshData();
     } catch (err: any) {
       console.error('GitHub sync error:', err);
@@ -485,92 +465,103 @@ export function DashboardPage() {
   const handleSyncGitHubIssues = async () => {
     setIsSyncingGitHub(true);
     try {
-      const res = await axios.post('/api/tasks/sync-github');
-      setActiveToast({
-        title: 'Issues Synced',
-        desc: res.data.message || 'Issue dari repositori GitHub berhasil disinkronkan.',
+      const res = await axios.post('/api/tasks/sync-github', {
+        projectId: activeProject?.id || 1,
       });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast('Issue tersinkron', res.data.message || 'Daftar issue GitHub diperbarui.');
       await refreshData();
     } catch (err: any) {
       console.error('GitHub issues sync error:', err);
-      setActiveToast({
-        title: 'Gagal Sinkronisasi Issue',
-        desc: err.response?.data?.error || err.message,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast('Gagal sinkronisasi issue', err.response?.data?.error || err.message, 'error');
     } finally {
       setIsSyncingGitHub(false);
     }
   };
 
-  // Switch active developer session
-  const handleSwitchActiveUser = (username: string) => {
-    setCurrentUser(username);
-    setSelectedTerminalAuthor(username);
-    try {
-      localStorage.setItem('sipatir_active_user', username);
-    } catch {}
-
-    // Otomatis sinkronkan template terminal ke tugas milik user ini
-    const userTask = tasks.find((t) => t.assignee.toLowerCase() === username.toLowerCase());
-    if (userTask) {
-      setTerminalCommand(`git commit -m "Selesaikan ${userTask.title.slice(0, 24)} [done #${userTask.task_code}]"`);
-      setTerminalOutput(`[SYNC] Sesi beralih ke @${username}. Tugas #${userTask.task_code} otomatis disinkronkan.`);
+  // Keep axios Authorization header synced with authToken
+  useEffect(() => {
+    if (authToken) {
+      axios.defaults.headers.common['Authorization'] = `Bearer ${authToken}`;
     } else {
-      setTerminalCommand(`git commit -m "feat: pembaruan modul oleh @${username}"`);
-      setTerminalOutput(`[SYNC] Sesi beralih ke @${username}. Siap melakukan commit.`);
+      delete axios.defaults.headers.common['Authorization'];
     }
+  }, [authToken]);
 
-    setActiveToast({
-      title: 'Sesi Pengembang Berganti',
-      desc: `Anda kini aktif sebagai @${username}. Hak akses dan Terminal Git telah disinkronkan.`,
-    });
-    setTimeout(() => setActiveToast(null), 3500);
-  };
-
-  // Quick sync single task to terminal from table
-  const handleSyncTaskToTerminal = (task: Task) => {
-    if (task.assignee) {
-      setSelectedTerminalAuthor(task.assignee);
-      setCurrentUser(task.assignee);
-      try {
-        localStorage.setItem('sipatir_active_user', task.assignee);
-      } catch {}
+  // Verify stored token on mount
+  // Keep axios Authorization header synced with authToken
+  useEffect(() => {
+    if (!authToken) {
+      setIsAuthChecking(false);
+      return;
     }
-    setTerminalCommand(`git commit -m "Selesaikan ${task.title.slice(0, 24)} [done #${task.task_code}]"`);
-    setTerminalOutput(`[SYNC] Menyiapkan commit tugas #${task.task_code} (@${task.assignee}).`);
+    let cancelled = false;
+    axios.defaults.headers.common['Authorization'] = `Bearer ${authToken}`;
+    axios
+      .get('/api/v1/auth/me')
+      .then((res) => {
+        if (cancelled) return;
+        if (res.data?.user) {
+          setAuthUser(res.data.user);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        localStorage.removeItem('sipatir_auth_token');
+        localStorage.removeItem('sipatir_auth_user');
+        delete axios.defaults.headers.common['Authorization'];
+        setAuthToken(null);
+        setAuthUser(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsAuthChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
 
-    const terminalSection = document.getElementById('terminal-git-section');
-    if (terminalSection) {
-      terminalSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const handleLoginSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!loginUsername.trim() || !loginPassword) {
+      setLoginError('Username dan password wajib diisi.');
+      return;
     }
-
-    setActiveToast({
-      title: `Sinkron ke Terminal #${task.task_code}`,
-      desc: `Author & Sesi diset ke @${task.assignee}. Perintah commit siap dijalankan.`,
-    });
-    setTimeout(() => setActiveToast(null), 3500);
-  };
-
-  // Reset demo task statuses
-  const handleResetDemoTasks = async () => {
+    setIsLoggingIn(true);
+    setLoginError('');
     try {
-      await axios.post('/api/v1/tasks/reset-demo');
-      await refreshData();
-      setActiveToast({
-        title: 'Status Tugas Direset',
-        desc: 'Status tugas pengujian dikembalikan ke alur demo (To Do, In Progress, Done).',
+      const res = await axios.post('/api/v1/auth/login', {
+        username: loginUsername.trim(),
+        password: loginPassword,
       });
-      setTimeout(() => setActiveToast(null), 3500);
+      const { token, user } = res.data;
+      axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+      try {
+        localStorage.setItem('sipatir_auth_token', token);
+        localStorage.setItem('sipatir_auth_user', JSON.stringify(user));
+      } catch {}
+      setAuthToken(token);
+      setAuthUser(user);
+      setLoginPassword('');
+      showToast(`Selamat datang, @${user.username}`);
     } catch (err: any) {
-      console.error('Reset error:', err);
-      setActiveToast({
-        title: 'Gagal Mereset Status',
-        desc: err.response?.data?.error || err.message,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      setLoginError(err.response?.data?.error || 'Username atau password salah.');
+    } finally {
+      setIsLoggingIn(false);
     }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await axios.post('/api/v1/auth/logout');
+    } catch {}
+    try {
+      localStorage.removeItem('sipatir_auth_token');
+      localStorage.removeItem('sipatir_auth_user');
+    } catch {}
+    delete axios.defaults.headers.common['Authorization'];
+    setShowSwitchUserModal(false);
+    setAuthToken(null);
+    setAuthUser(null);
   };
 
   // Inline update task status with ownership validation
@@ -582,11 +573,7 @@ export function DashboardPage() {
     const isTechLead = currentUser.toLowerCase() === 'denoyey';
 
     if (!isOwner && !isTechLead) {
-      setActiveToast({
-        title: 'Akses Ditolak (Bukan Pemilik Tugas)',
-        desc: `Anda aktif sebagai @${currentUser}. Hanya @${targetTask.assignee} atau Tech Lead yang berhak mengubah status #${targetTask.task_code}.`,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast('Akses ditolak', `Hanya @${targetTask.assignee} atau Tech Lead yang bisa mengubah status.`, 'error');
       return;
     }
 
@@ -596,61 +583,29 @@ export function DashboardPage() {
     );
 
     try {
-      const res = await axios.patch(
+      await axios.patch(
         `/api/v1/tasks/${taskId}/status`,
         { status: newStatus },
         { headers: { 'x-actor-user': currentUser } }
       );
-      setActiveToast({
-        title: 'Status Diperbarui',
-        desc: res.data.message || `Tugas #${targetTask.task_code} diubah ke "${newStatus}".`,
-      });
-      setTimeout(() => setActiveToast(null), 3500);
+      showToast(`Status #${targetTask.task_code} diperbarui`, `Diubah ke ${newStatus}.`);
       await refreshData();
     } catch (err: any) {
       console.error('Update status error:', err);
-      setActiveToast({
-        title: 'Gagal Mengubah Status',
-        desc: err.response?.data?.error || err.message,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast('Gagal mengubah status', err.response?.data?.error || err.message, 'error');
       await refreshData();
     } finally {
       setUpdatingTaskId(null);
     }
   };
 
-  // Clear dummy data and keep real data only
-  const handleClearDummy = () => {
-    setConfirmDialog({
-      isOpen: true,
-      title: 'Bersihkan Data Dummy',
-      description: 'Hapus seluruh data dummy bawaan agar hanya tersisa anggota nyata dan data tersinkronisasi?',
-      confirmText: 'Ya, Bersihkan',
-      variant: 'danger',
-      onConfirm: async () => {
-        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
-        try {
-          await Promise.all([
-            axios.post('/api/members/clear-dummy'),
-            axios.post('/api/members/sync-github'),
-          ]);
-          await refreshData();
-          setActiveToast({
-            title: 'Data Bersih',
-            desc: 'Hanya kontributor nyata dari GitHub yang dipertahankan.',
-          });
-          setTimeout(() => setActiveToast(null), 4000);
-        } catch (err) {
-          console.error('Clear dummy error:', err);
-        }
-      },
-    });
-  };
-
-  // Create real task
+  // Create real task (Tech Lead only)
   const handleCreateTask = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isTechLead) {
+      showToast('Akses ditolak', 'Hanya Tech Lead (@denoyey) yang bisa menambah tugas.', 'error');
+      return;
+    }
     if (!newTaskCode || !newTaskTitle) return;
 
     try {
@@ -659,23 +614,18 @@ export function DashboardPage() {
         title: newTaskTitle,
         assignee: newTaskAssignee || members[0]?.github_username || 'denoyey',
         status: newTaskStatus,
+        projectId: activeProject?.id || 1,
+      }, {
+        headers: { 'x-actor-user': currentUser },
       });
       setShowAddTaskModal(false);
       setNewTaskCode('');
       setNewTaskTitle('');
       setNewTaskAssignee('');
       await refreshData();
-      setActiveToast({
-        title: 'Tugas Ditambahkan',
-        desc: `Kartu [${newTaskCode}] berhasil didaftarkan ke sistem.`,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast(`Tugas #${newTaskCode} ditambahkan`, newTaskTitle);
     } catch (err: any) {
-      setActiveToast({
-        title: 'Gagal Menambahkan Tugas',
-        desc: err.response?.data?.error || 'Gagal menambahkan tugas ke database.',
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast('Gagal menambah tugas', err.response?.data?.error || 'Terjadi kesalahan saat menyimpan tugas.', 'error');
     }
   };
 
@@ -688,11 +638,7 @@ export function DashboardPage() {
     const isTechLead = currentUser.toLowerCase() === 'denoyey';
 
     if (!isOwner && !isTechLead) {
-      setActiveToast({
-        title: 'Akses Ditolak (Bukan Pemilik Tugas)',
-        desc: `Anda aktif sebagai @${currentUser}. Hanya @${taskToDelete.assignee} atau Tech Lead yang berhak menghapus tugas #${taskToDelete.task_code}.`,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast('Akses ditolak', `Hanya @${taskToDelete.assignee} atau Tech Lead yang bisa menghapus tugas ini.`, 'error');
       return;
     }
 
@@ -711,152 +657,216 @@ export function DashboardPage() {
             headers: { 'x-actor-user': currentUser },
           });
           await refreshData();
-          setActiveToast({
-            title: 'Tugas Dihapus',
-            desc: `Kartu [${taskToDelete.task_code}] berhasil dihapus dari sistem.`,
-          });
-          setTimeout(() => setActiveToast(null), 4000);
+          showToast(`Tugas #${taskToDelete.task_code} dihapus`);
         } catch (err: any) {
           console.error('Delete task error:', err);
-          setActiveToast({
-            title: 'Gagal Menghapus Tugas',
-            desc: err.response?.data?.error || err.message,
-          });
-          setTimeout(() => setActiveToast(null), 4000);
+          showToast('Gagal menghapus tugas', err.response?.data?.error || err.message, 'error');
         }
       },
     });
   };
 
-  // Create real team member
+  // Create real team member (Tech Lead only)
   const handleCreateMember = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isTechLead) {
+      showToast('Akses ditolak', 'Hanya Tech Lead (@denoyey) yang bisa menambah anggota.', 'error');
+      return;
+    }
     if (!newMemberName || !newMemberUsername) return;
 
     try {
       await axios.post('/api/members', {
         name: newMemberName,
         username: newMemberUsername,
+        role: newMemberRole,
+        password: newMemberPassword.trim() || undefined,
+        projectId: activeProject?.id || 1,
+      }, {
+        headers: { 'x-actor-user': currentUser },
       });
       setShowAddMemberModal(false);
       setNewMemberName('');
       setNewMemberUsername('');
+      setNewMemberRole('member');
+      setNewMemberPassword('');
       await refreshData();
-      setActiveToast({
-        title: 'Anggota Ditambahkan',
-        desc: `@${newMemberUsername} berhasil terdaftar di tim.`,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast(`@${newMemberUsername} ditambahkan`, 'Anggota baru terdaftar dan siap login.');
     } catch (err: any) {
-      setActiveToast({
-        title: 'Gagal Menambahkan Anggota',
-        desc: err.response?.data?.error || 'Gagal menambahkan anggota ke database.',
-      });
-      setTimeout(() => setActiveToast(null), 4000);
+      showToast('Gagal menambah anggota', err.response?.data?.error || 'Terjadi kesalahan saat menyimpan anggota.', 'error');
     }
   };
 
-  const handleExecuteTerminal = async (e?: FormEvent) => {
-    if (e) e.preventDefault();
-    if (!terminalCommand.trim() || isTerminalSubmitting) return;
-
-    const effectiveAuthor = selectedTerminalAuthor || currentUser || (members.length > 0 ? members[0].github_username : 'denoyey');
-    setIsTerminalSubmitting(true);
-
-    let commitMsg = terminalCommand.trim();
-    const msgMatch = commitMsg.match(/git commit -m\s+["'](.*)["']/i);
-    if (msgMatch && msgMatch[1]) {
-      commitMsg = msgMatch[1];
-    } else if (commitMsg.toLowerCase().startsWith('git commit')) {
-      commitMsg = commitMsg.replace(/^git commit\s*(-m)?\s*/i, '').replace(/^["']|["']$/g, '');
-    }
-
-    const taskMatch = commitMsg.match(/\[done\s+#(TASK-\d+)\]/i) || terminalCommand.match(/#(TASK-\d+)/i);
-    const taskCode = taskMatch ? taskMatch[1].toUpperCase() : undefined;
-
-    // VALIDASI KEPEMILIKAN TUGAS (TASK OWNERSHIP VALIDATION):
-    // Jangan biarkan author menyelesaikan tugas milik orang lain!
-    if (taskCode) {
-      const matchedTask = tasks.find((t) => t.task_code.toUpperCase() === taskCode);
-      if (matchedTask && matchedTask.assignee && matchedTask.assignee.toLowerCase() !== effectiveAuthor.toLowerCase()) {
-        setIsTerminalSubmitting(false);
-        setTerminalOutput(
-          `[ERR] Validasi Gagal: Tugas #${matchedTask.task_code} dimiliki oleh @${matchedTask.assignee}. Anda aktif sebagai @${effectiveAuthor}. Tidak dapat menyelesaikan tugas milik orang lain!`
-        );
-        setActiveToast({
-          title: 'Akses Ditolak (Bukan Pemilik Tugas)',
-          desc: `Tugas #${matchedTask.task_code} adalah milik @${matchedTask.assignee}. Beralihlah ke @${matchedTask.assignee} untuk menyelesaikan tugas ini.`,
-        });
-        setTimeout(() => setActiveToast(null), 4500);
-        return;
-      }
-    }
-
+  const handleChangeMemberRole = async (username: string, nextRole: 'lead' | 'member') => {
     try {
-      await axios.post('/api/v1/webhooks/simulate', {
-        developer: effectiveAuthor,
-        commitMsg: commitMsg || 'Update fitur via terminal simulator',
-        message: commitMsg || 'Update fitur via terminal simulator',
-        taskCode,
-        notifyDiscord: true,
+      const res = await axios.patch(`/api/v1/members/${encodeURIComponent(username)}/role`, {
+        role: nextRole,
       });
-
-      setTerminalOutput(
-        `[OK] Commit @${effectiveAuthor}: ${taskCode ? `Task #${taskCode} selesai.` : 'Push event tercatat.'} (Terkirim ke Discord & WebSocket)`
-      );
-
-      setActiveToast({
-        title: taskCode ? `Simulasi Selesai #${taskCode}` : 'Simulasi Commit Berhasil',
-        desc: `@${effectiveAuthor}: "${commitMsg}". Terkirim ke Discord Webhook & WebSocket update.`,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
-
+      showToast('Role diperbarui', res.data?.message || `Role @${username} diubah.`);
       await refreshData();
     } catch (err: any) {
-      console.error('[Terminal Simulator Error]', err);
-      const errMsg = err.response?.data?.error || err.message;
-      setTerminalOutput(`[ERR] ${errMsg}`);
-      setActiveToast({
-        title: 'Gagal Menjalankan Simulasi',
-        desc: errMsg,
-      });
-      setTimeout(() => setActiveToast(null), 4000);
-    } finally {
-      setIsTerminalSubmitting(false);
+      showToast('Gagal mengubah role', err.response?.data?.error || err.message, 'error');
     }
   };
+
+  if (isAuthChecking) {
+    return (
+      <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 flex items-center justify-center p-4">
+        <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+          <RefreshCw className="w-4 h-4 animate-spin" />
+          <span>Memverifikasi sesi...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authToken || !authUser) {
+    return (
+      <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex flex-col justify-between p-4 sm:p-6">
+        <div className="flex items-center justify-between max-w-5xl w-full mx-auto">
+          <Link
+            to="/"
+            className="text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white inline-flex items-center gap-1 transition"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Beranda</span>
+          </Link>
+          <ThemeSwitcher />
+        </div>
+
+        <div className="w-full max-w-sm mx-auto my-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg p-6 shadow-sm">
+          <div className="flex items-center gap-2.5 mb-5">
+            <div className="p-2 rounded-md bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <h1 className="text-base font-semibold text-zinc-950 dark:text-white">Masuk ke SI-PATIR</h1>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Autentikasi akun tim Anda</p>
+            </div>
+          </div>
+
+          {loginError && (
+            <div className="mb-4 px-3 py-2 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{loginError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleLoginSubmit} className="space-y-3.5 text-xs">
+            <div>
+              <label htmlFor="login-username" className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                Username GitHub
+              </label>
+              <input
+                id="login-username"
+                type="text"
+                required
+                autoComplete="username"
+                value={loginUsername}
+                onChange={(e) => setLoginUsername(e.target.value)}
+                placeholder="Contoh: denoyey"
+                className="w-full h-9 px-3 rounded-md bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono focus:outline-hidden focus:border-zinc-400 dark:focus:border-zinc-600"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="login-password" className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  id="login-password"
+                  type={showLoginPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full h-9 pl-3 pr-9 rounded-md bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:border-zinc-400 dark:focus:border-zinc-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPassword((p) => !p)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                  aria-label="Tampilkan atau sembunyikan password"
+                >
+                  {showLoginPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isLoggingIn}
+              className="w-full h-9 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 font-medium transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+            >
+              {isLoggingIn && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+              <span>{isLoggingIn ? 'Memverifikasi...' : 'Masuk'}</span>
+            </button>
+          </form>
+
+          <div className="mt-4 pt-3.5 border-t border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 dark:text-zinc-400 space-y-1">
+            <p className="font-medium text-zinc-600 dark:text-zinc-300">Akun tim terdaftar:</p>
+            <p className="font-mono leading-relaxed">
+              denoyey (Lead), Patirparkerr, muhamadrafli16, AATTTRAWRRR
+            </p>
+          </div>
+        </div>
+
+        <div className="text-center text-[11px] text-zinc-400 dark:text-zinc-600 font-mono">
+          SI-PATIR • Scrypt + HS256 Auth
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
       ref={containerRef}
-      className="min-h-screen bg-slate-50 dark:bg-[#090b10] text-zinc-900 dark:text-zinc-100 font-sans selection:bg-zinc-800 selection:text-white flex flex-col antialiased transition-colors duration-150"
+      className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 font-sans selection:bg-zinc-800 selection:text-white flex flex-col antialiased transition-colors duration-150"
     >
       {/* Top Floating Notification Toast */}
       {activeToast && (
         <aside
           ref={toastRef}
           aria-live="polite"
-          className="fixed top-3 sm:top-5 left-3 right-3 sm:left-auto sm:right-6 z-50 bg-white dark:bg-[#12151f] border border-emerald-500/50 text-zinc-900 dark:text-zinc-200 px-4 py-3 rounded-lg shadow-xl flex items-start gap-3 backdrop-blur-md sm:max-w-md"
+          className={`fixed top-4 left-3 right-3 sm:left-auto sm:right-6 z-50 bg-white dark:bg-zinc-900 border text-zinc-900 dark:text-zinc-100 px-3.5 py-2.5 rounded-lg shadow-lg flex items-start gap-2.5 sm:max-w-sm ${
+            activeToast.variant === 'error'
+              ? 'border-red-300 dark:border-red-800/70'
+              : 'border-zinc-200 dark:border-zinc-800'
+          }`}
         >
-          <div className="p-1 bg-emerald-500/10 rounded-md border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5">
-            <CheckCircle2 className="w-4 h-4" />
-          </div>
+          {activeToast.variant === 'error' ? (
+            <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+          )}
           <div className="flex-1 min-w-0">
-            <h4 className="text-xs font-semibold text-zinc-950 dark:text-white tracking-tight truncate">
+            <p className="text-xs font-semibold text-zinc-950 dark:text-white truncate">
               {activeToast.title}
-            </h4>
-            <p className="text-[11px] text-zinc-600 dark:text-zinc-400 mt-0.5 leading-relaxed line-clamp-2">
-              {activeToast.desc}
             </p>
+            {activeToast.desc && (
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-snug line-clamp-2">
+                {activeToast.desc}
+              </p>
+            )}
           </div>
+          <button
+            type="button"
+            onClick={() => setActiveToast(null)}
+            className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 p-0.5 cursor-pointer shrink-0"
+            aria-label="Tutup notifikasi"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </aside>
       )}
 
-      {/* TOP NAVBAR - FIXED & SMART SCROLL AUTO-HIDE */}
+      {/* TOP NAVBAR */}
       <header
-        className={`fixed top-0 left-0 right-0 z-40 border-b border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-[#0d1017]/90 backdrop-blur-md pt-[env(safe-area-inset-top,0px)] transition-transform duration-300 ease-in-out will-change-transform ${isNavbarVisible
-            ? 'translate-y-0 shadow-xs pointer-events-auto'
-            : '-translate-y-full shadow-none pointer-events-none'
+        className={`fixed top-0 left-0 right-0 z-40 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-sm pt-[env(safe-area-inset-top,0px)] transition-transform duration-300 ease-in-out will-change-transform ${isNavbarVisible
+            ? 'translate-y-0 pointer-events-auto'
+            : '-translate-y-full pointer-events-none'
           }`}
       >
         <div className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 min-h-13 sm:min-h-14 py-1.5 sm:py-0 flex items-center justify-between gap-1.5 sm:gap-4">
@@ -878,20 +888,19 @@ export function DashboardPage() {
             </span>
           </div>
 
-          {/* Action Buttons & Responsive Navigation Controls */}
+          {/* Action Buttons & Navigation Controls */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Active Developer Session / Profile Selector */}
             <button
               type="button"
               onClick={() => setShowSwitchUserModal(true)}
-              className="h-8 sm:h-8.5 px-2 sm:px-2.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white border border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-600 active:scale-95 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer touch-manipulation shadow-xs shrink-0"
-              title="Ganti Sesi Pengembang Aktif (Login Akun Tim)"
+              className="h-8 sm:h-8.5 px-2.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 active:scale-95 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer touch-manipulation shrink-0"
+              title="Ganti Sesi Pengembang Aktif"
             >
               <AvatarWithFallback username={currentUser} name={currentUser} className="w-4 h-4 rounded-full border border-zinc-300 dark:border-zinc-700 shrink-0" />
               <span className="font-mono text-xs font-medium max-w-24 sm:max-w-28 truncate">
                 @{currentUser}
               </span>
-              <span className="text-[10px] text-zinc-400 font-sans hidden md:inline">(Sesi)</span>
               <ChevronDown className="w-3 h-3 text-zinc-400" />
             </button>
 
@@ -899,56 +908,23 @@ export function DashboardPage() {
             <button
               type="button"
               onClick={() => setShowProjectModal(true)}
-              className="h-8 sm:h-8.5 px-2 sm:px-2.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white border border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-600 active:scale-95 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer touch-manipulation shadow-xs shrink-0"
-              title="Manajemen Profil Proyek & Repositori"
+              className="h-8 sm:h-8.5 px-2.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 active:scale-95 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer touch-manipulation shrink-0"
+              title={isTechLead ? 'Manajemen Profil Proyek & Repositori' : 'Pilih Proyek yang Dipantau'}
             >
-              <FolderGit2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span className="hidden md:inline text-xs font-medium max-w-32.5 truncate">
+              <FolderGit2 className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+              <span className="hidden md:inline text-xs font-medium max-w-32 truncate">
                 {activeProject?.name || 'SI-PATIR'}
               </span>
               <span className="md:hidden text-xs font-medium">Proyek</span>
             </button>
-
-            {/* Desktop & Tablet: API Explorer Button */}
-            <button
-              type="button"
-              onClick={() => setShowApiModal(true)}
-              className="hidden sm:inline-flex h-8 sm:h-8.5 px-2 sm:px-2.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white border border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-600 active:scale-95 text-xs font-medium items-center gap-1.5 transition cursor-pointer touch-manipulation shadow-xs shrink-0"
-              title="Katalog API & Webhooks"
-            >
-              <Code2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span className="hidden lg:inline text-xs font-medium">API Docs</span>
-              <span className="lg:hidden text-xs font-medium">API</span>
-            </button>
-
-            {/* Desktop & Mobile: Full Docs & Security Link */}
-            <Link
-              to="/docs"
-              className="inline-flex h-8 sm:h-8.5 px-2 sm:px-2.5 rounded-md bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/40 text-blue-700 hover:text-blue-900 dark:text-blue-300 dark:hover:text-white border border-blue-200 dark:border-blue-800 active:scale-95 text-xs font-semibold items-center gap-1.5 transition cursor-pointer touch-manipulation shadow-xs shrink-0"
-              title="Portal Dokumentasi API & Lab Keamanan"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span className="hidden lg:inline text-xs font-medium">Docs &amp; Security</span>
-              <span className="lg:hidden text-xs font-medium">Docs</span>
-            </Link>
-
-            {/* Desktop: UML Diagrams Link */}
-            <Link
-              to="/docs?tab=uml"
-              className="hidden md:inline-flex h-8 sm:h-8.5 px-2 sm:px-2.5 rounded-md bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/40 dark:hover:bg-purple-900/40 text-purple-700 hover:text-purple-900 dark:text-purple-300 dark:hover:text-white border border-purple-200 dark:border-purple-800 active:scale-95 text-xs font-semibold items-center gap-1.5 transition cursor-pointer touch-manipulation shadow-xs shrink-0"
-              title="6 Diagram Arsitektur UML Resmi (Zoom & Geser)"
-            >
-              <Workflow className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
-              <span className="hidden lg:inline text-xs font-medium">Diagram UML</span>
-              <span className="lg:hidden text-xs font-medium">UML</span>
-            </Link>
 
             {/* Desktop & Tablet: Theme Switcher */}
             <div className="hidden sm:block">
               <ThemeSwitcher />
             </div>
 
-            {/* Unified Sync Dropdown Menu */}
+            {/* Unified Sync Dropdown Menu (Tech Lead Only) */}
+            {isTechLead && (
             <div ref={syncMenuRef} className="relative shrink-0">
               <button
                 type="button"
@@ -960,7 +936,7 @@ export function DashboardPage() {
                 aria-haspopup="menu"
                 aria-expanded={isSyncMenuOpen}
                 aria-label="Menu Sinkronisasi Data"
-                className="h-8 sm:h-8.5 px-2 sm:px-2.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white border border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-600 active:scale-95 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer touch-manipulation shadow-xs shrink-0"
+                className="h-8 sm:h-8.5 px-2.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 active:scale-95 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer touch-manipulation shrink-0"
                 title="Pilihan sinkronisasi GitHub"
               >
                 <RefreshCw
@@ -980,13 +956,8 @@ export function DashboardPage() {
                 <div
                   role="menu"
                   aria-label="Pilihan sinkronisasi data"
-                  className="absolute right-0 mt-1.5 w-60 sm:w-64 rounded-md bg-white dark:bg-[#12151f] border border-zinc-200 dark:border-zinc-800 shadow-xl p-1.5 z-50 animate-in fade-in zoom-in-95 duration-100"
+                  className="absolute right-0 mt-1.5 w-52 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-lg p-1.5 z-50"
                 >
-                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 font-mono">
-                    Sinkronisasi Data
-                  </div>
-
-                  {/* Sync GitHub Contributors */}
                   <button
                     type="button"
                     role="menuitem"
@@ -995,23 +966,12 @@ export function DashboardPage() {
                       setIsSyncMenuOpen(false);
                       handleSyncGitHub();
                     }}
-                    className="w-full p-2 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left flex items-start gap-2.5 transition cursor-pointer disabled:opacity-50"
+                    className="w-full p-2 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left flex items-center gap-2.5 transition cursor-pointer disabled:opacity-50 text-xs font-medium text-zinc-800 dark:text-zinc-200"
                   >
-                    <div className="p-1.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0 mt-0.5">
-                      <RefreshCw className={`w-3.5 h-3.5 ${isSyncingGitHub ? 'animate-spin' : ''}`} />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs font-semibold text-zinc-900 dark:text-white flex items-center justify-between">
-                        <span>Sync Kontributor GitHub</span>
-                        {isSyncingGitHub && <span className="text-[10px] font-normal text-emerald-500">Memproses...</span>}
-                      </div>
-                      <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 leading-tight mt-0.5">
-                        Tarik kontributor nyata repositori
-                      </p>
-                    </div>
+                    <RefreshCw className={`w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0 ${isSyncingGitHub ? 'animate-spin' : ''}`} />
+                    <span className="truncate">Sync Kontributor</span>
                   </button>
 
-                  {/* Sync GitHub Issues */}
                   <button
                     type="button"
                     role="menuitem"
@@ -1020,70 +980,18 @@ export function DashboardPage() {
                       setIsSyncMenuOpen(false);
                       handleSyncGitHubIssues();
                     }}
-                    className="w-full p-2 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left flex items-start gap-2.5 transition cursor-pointer disabled:opacity-50"
+                    className="w-full p-2 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left flex items-center gap-2.5 transition cursor-pointer disabled:opacity-50 text-xs font-medium text-zinc-800 dark:text-zinc-200"
                   >
-                    <div className="p-1.5 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 shrink-0 mt-0.5">
-                      <CheckSquare className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs font-semibold text-zinc-900 dark:text-white flex items-center justify-between">
-                        <span>Sync GitHub Issues</span>
-                      </div>
-                      <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 leading-tight mt-0.5">
-                        Tarik issue resmi dari repositori
-                      </p>
-                    </div>
-                  </button>
-
-                  {/* Reset Demo Task Statuses */}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setIsSyncMenuOpen(false);
-                      handleResetDemoTasks();
-                    }}
-                    className="w-full p-2 rounded-md hover:bg-amber-500/10 text-left flex items-start gap-2.5 transition cursor-pointer text-amber-700 dark:text-amber-400"
-                  >
-                    <div className="p-1.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0 mt-0.5">
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs font-semibold text-zinc-900 dark:text-white">Reset Status Tugas Demo</div>
-                      <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 leading-tight mt-0.5">
-                        Kembalikan tugas ke In Progress / To Do untuk uji coba
-                      </p>
-                    </div>
-                  </button>
-
-                  <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
-
-                  {/* Clear Dummy Data */}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setIsSyncMenuOpen(false);
-                      handleClearDummy();
-                    }}
-                    className="w-full p-2 rounded-md hover:bg-rose-500/10 text-left flex items-start gap-2.5 transition cursor-pointer text-rose-600 dark:text-rose-400"
-                  >
-                    <div className="p-1.5 rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 shrink-0 mt-0.5">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs font-semibold">Bersihkan Data Dummy</div>
-                      <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 leading-tight mt-0.5">
-                        Hapus data pengujian & sisakan data nyata
-                      </p>
-                    </div>
+                    <CheckSquare className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                    <span className="truncate">Sync GitHub Issues</span>
                   </button>
                 </div>
               )}
             </div>
+            )}
 
-            {/* Mobile Only: More Actions Menu (...) */}
-            <div ref={mobileMenuRef} className="relative shrink-0 sm:hidden">
+            {/* More Actions Menu (...) - Desktop & Mobile */}
+            <div ref={mobileMenuRef} className="relative shrink-0">
               <button
                 type="button"
                 onClick={(e) => {
@@ -1094,29 +1002,35 @@ export function DashboardPage() {
                 aria-haspopup="menu"
                 aria-expanded={isMobileMenuOpen}
                 aria-label="Menu Opsi Lainnya"
-                className="h-8 w-8 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white border border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-600 active:scale-95 flex items-center justify-center transition cursor-pointer touch-manipulation shadow-xs shrink-0"
-                title="Menu Aksi Lainnya"
+                className="h-8 w-8 sm:h-8.5 sm:w-8.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-600 hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 active:scale-95 flex items-center justify-center transition cursor-pointer touch-manipulation shrink-0"
+                title="Dokumentasi & Opsi Lainnya"
               >
-                <MoreVertical className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+                <MoreVertical className="w-4 h-4" />
               </button>
 
               {isMobileMenuOpen && (
                 <div
                   role="menu"
                   aria-label="Menu Aksi Lainnya"
-                  className="absolute right-0 mt-1.5 w-56 rounded-md bg-white dark:bg-[#12151f] border border-zinc-200 dark:border-zinc-800 shadow-xl p-1.5 z-50 animate-in fade-in zoom-in-95 duration-100"
+                  className="absolute right-0 mt-1.5 w-52 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-lg p-1.5 z-50"
                 >
-                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 font-mono">
-                    Menu Cepat
-                  </div>
+                  <Link
+                    to="/docs"
+                    role="menuitem"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className="w-full p-2 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left flex items-center gap-2.5 transition cursor-pointer text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                    <span>Docs &amp; Security</span>
+                  </Link>
                   <Link
                     to="/docs?tab=uml"
                     role="menuitem"
                     onClick={() => setIsMobileMenuOpen(false)}
                     className="w-full p-2 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left flex items-center gap-2.5 transition cursor-pointer text-xs font-medium text-zinc-800 dark:text-zinc-200"
                   >
-                    <Workflow className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />
-                    <span>Diagram UML (6)</span>
+                    <Workflow className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                    <span>Diagram UML</span>
                   </Link>
                   <button
                     type="button"
@@ -1127,29 +1041,17 @@ export function DashboardPage() {
                     }}
                     className="w-full p-2 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left flex items-center gap-2.5 transition cursor-pointer text-xs font-medium text-zinc-800 dark:text-zinc-200"
                   >
-                    <Code2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <span>API Docs</span>
+                    <Code2 className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                    <span>API Explorer</span>
                   </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setIsMobileMenuOpen(false);
-                      setShowSwitchUserModal(true);
-                    }}
-                    className="w-full p-2 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left flex items-center gap-2.5 transition cursor-pointer text-xs font-medium text-zinc-800 dark:text-zinc-200"
-                  >
-                    <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span>Sesi: @{currentUser}</span>
-                  </button>
-
-                  <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
 
                   {/* Mobile Theme Toggle in Menu */}
-                  <div className="px-2 py-1.5 flex items-center justify-between text-xs text-zinc-600 dark:text-zinc-400">
-                    <span className="font-medium">Tema Tampilan</span>
-                    <ThemeSwitcher />
+                  <div className="sm:hidden">
+                    <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
+                    <div className="px-2 py-1.5 flex items-center justify-between text-xs text-zinc-600 dark:text-zinc-400">
+                      <span className="font-medium">Tema</span>
+                      <ThemeSwitcher />
+                    </div>
                   </div>
                 </div>
               )}
@@ -1161,83 +1063,74 @@ export function DashboardPage() {
       {/* Spacer to reserve layout height under fixed top navbar */}
       <div className="h-13 sm:h-14 pt-[env(safe-area-inset-top,0px)] shrink-0" aria-hidden="true" />
 
-      {/* REPOSITORY & SYSTEM CONNECTIVITY BAR */}
-      <section
-        data-anim="header"
-        className="border-b border-zinc-200 dark:border-zinc-800/80 bg-zinc-100/80 dark:bg-[#0b0e14] py-2.5 px-3 sm:px-6 lg:px-8 text-xs font-mono"
-      >
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          {/* Target Repo Info */}
-          <div className="flex items-center gap-1.5 sm:gap-2 text-zinc-500 dark:text-zinc-400 truncate">
-            <GitBranch className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-            <span className="hidden sm:inline">Repository:</span>
+      {/* CORE DASHBOARD CONTENT */}
+      <main className="max-w-7xl mx-auto w-full px-3 sm:px-6 lg:px-8 py-5 pb-24 sm:pb-12 space-y-5 flex-1 safe-bottom">
+        {/* COMPACT PAGE HEADER & SYSTEM STATUS */}
+        <div
+          data-anim="header"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-1"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-zinc-950 dark:text-white">
+              Dashboard
+            </h1>
             <a
               href={`https://github.com/${status.repository || 'denoyey/si-patir'}`}
               target="_blank"
               rel="noreferrer"
-              className="text-zinc-900 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white bg-white hover:bg-zinc-50 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/80 px-2 py-0.5 rounded-md border border-zinc-300 dark:border-zinc-700/80 hover:border-zinc-400 dark:hover:border-zinc-600 truncate text-[11px] font-semibold flex items-center gap-1.5 transition shadow-xs"
+              className="text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white bg-white dark:bg-zinc-900 px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-800 truncate text-[11px] font-mono flex items-center gap-1.5 transition"
               title="Buka repositori GitHub di tab baru"
             >
-              <span>{status.repository || 'denoyey/si-patir'}:main</span>
-              <ExternalLink className="w-3 h-3 text-zinc-400" />
+              <GitBranch className="w-3 h-3 text-zinc-400 shrink-0" />
+              <span className="truncate">{status.repository || 'denoyey/si-patir'}:main</span>
+              <ExternalLink className="w-2.5 h-2.5 text-zinc-400 shrink-0" />
             </a>
           </div>
 
-          {/* Connection Status Badges */}
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
-            <div className="flex items-center justify-center sm:justify-start gap-1.5 bg-white dark:bg-zinc-900 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 text-[11px] shadow-xs font-mono">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
-              <span className="text-zinc-700 dark:text-zinc-300 font-medium">GitHub</span>
-            </div>
-
-            <div className="flex items-center justify-center sm:justify-start gap-1.5 bg-white dark:bg-zinc-900 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 text-[11px] shadow-xs font-mono">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
-              <span className="text-zinc-700 dark:text-zinc-300 font-medium">Discord</span>
-            </div>
-
-            <div className="flex items-center justify-center sm:justify-start gap-1.5 bg-white dark:bg-zinc-900 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 text-[11px] shadow-xs font-mono">
-              <Database className={`w-3 h-3 ${status.mysql ? 'text-emerald-500' : 'text-amber-500'} shrink-0`} />
-              <span className="text-zinc-700 dark:text-zinc-300 font-medium">MySQL</span>
-            </div>
-
-            <div className="flex items-center justify-center sm:justify-start gap-1.5 bg-white dark:bg-zinc-900 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 text-[11px] shadow-xs font-mono">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
-              <span className="text-zinc-700 dark:text-zinc-300 font-medium">WebSocket</span>
-            </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              GitHub
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              Discord
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className={`w-1.5 h-1.5 rounded-full ${status.mysql ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+              MySQL
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              Live
+            </span>
           </div>
         </div>
-      </section>
 
-      {/* CORE DASHBOARD CONTENT */}
-      <main className="max-w-7xl mx-auto w-full px-3 sm:px-6 lg:px-8 py-6 pb-24 sm:pb-12 space-y-6 flex-1 safe-bottom">
         {/* SUMMARY METRICS CARDS */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
           <div
             data-anim="stat-card"
-            className="bg-white dark:bg-[#0c0f17] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 transition duration-150 rounded-lg p-3.5 sm:p-5 flex flex-col justify-between shadow-xs"
+            className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg p-3.5 sm:p-4 flex flex-col justify-between"
           >
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-zinc-500 dark:text-zinc-400">Total Commit</span>
-              <div className="p-1.5 rounded-md bg-purple-500/10 border border-purple-500/20 text-purple-600 dark:text-purple-400 shrink-0">
-                <GitCommit className="w-4 h-4" />
-              </div>
+            <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+              <span className="font-medium">Total Commit</span>
+              <GitCommit className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0" />
             </div>
-            <div ref={totalCommitsRef} className="text-2xl sm:text-3xl font-bold font-mono text-zinc-950 dark:text-white tracking-tight mt-1">
+            <div ref={totalCommitsRef} className="text-2xl sm:text-3xl font-semibold font-mono text-zinc-950 dark:text-white tracking-tight mt-2">
               {metrics.totalCommits}
             </div>
           </div>
 
           <div
             data-anim="stat-card"
-            className="bg-white dark:bg-[#0c0f17] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 transition duration-150 rounded-lg p-3.5 sm:p-5 flex flex-col justify-between shadow-xs"
+            className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg p-3.5 sm:p-4 flex flex-col justify-between"
           >
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-zinc-500 dark:text-zinc-400">Tugas Selesai</span>
-              <div className="p-1.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 shrink-0">
-                <CheckSquare className="w-4 h-4" />
-              </div>
+            <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+              <span className="font-medium">Tugas Selesai</span>
+              <CheckSquare className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0" />
             </div>
-            <div className="text-2xl sm:text-3xl font-bold font-mono text-emerald-600 dark:text-emerald-400 tracking-tight mt-1 flex items-baseline gap-1.5">
+            <div className="text-2xl sm:text-3xl font-semibold font-mono text-zinc-950 dark:text-white tracking-tight mt-2 flex items-baseline gap-1.5">
               <span ref={totalDoneRef}>{metrics.totalDone}</span>
               <span className="text-zinc-400 text-sm font-normal">/ {tasks.length}</span>
             </div>
@@ -1245,104 +1138,102 @@ export function DashboardPage() {
 
           <div
             data-anim="stat-card"
-            className="bg-white dark:bg-[#0c0f17] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 transition duration-150 rounded-lg p-3.5 sm:p-5 flex flex-col justify-between shadow-xs"
+            className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg p-3.5 sm:p-4 flex flex-col justify-between"
           >
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-zinc-500 dark:text-zinc-400">Progress Sprint</span>
-              <div className="p-1.5 rounded-md bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 shrink-0">
-                <Activity className="w-4 h-4" />
-              </div>
+            <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+              <span className="font-medium">Progress Sprint</span>
+              <Activity className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0" />
             </div>
-            <div ref={completionRateRef} className="text-2xl sm:text-3xl font-bold font-mono text-zinc-950 dark:text-white tracking-tight mt-1 mb-1.5">
+            <div ref={completionRateRef} className="text-2xl sm:text-3xl font-semibold font-mono text-zinc-950 dark:text-white tracking-tight mt-2 mb-2">
               {metrics.completionRate}%
             </div>
-            <div className="w-full bg-zinc-200 dark:bg-zinc-800/80 h-2 rounded-md overflow-hidden">
+            <div className="w-full bg-zinc-200 dark:bg-zinc-800 h-1.5 rounded-full overflow-hidden">
               <div
                 ref={progressBarRef}
-                className="bg-blue-600 dark:bg-blue-500 h-full rounded-md transition-all duration-300"
+                className="bg-zinc-900 dark:bg-zinc-100 h-full rounded-full transition-all duration-300"
                 style={{ width: `${metrics.completionRate}%` }}
               ></div>
             </div>
           </div>
-
-          <div
-            data-anim="stat-card"
-            className="bg-white dark:bg-[#0c0f17] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 transition duration-150 rounded-lg p-3.5 sm:p-5 flex flex-col justify-between shadow-xs"
-          >
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-zinc-500 dark:text-zinc-400">Keamanan Webhook</span>
-              <div className="p-1.5 rounded-md bg-cyan-500/10 border border-cyan-500/20 text-cyan-600 dark:text-cyan-400 shrink-0">
-                <ShieldCheck className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="text-base sm:text-xl font-bold font-mono text-emerald-600 dark:text-emerald-300 tracking-tight mt-1">
-              HMAC SHA-256
-            </div>
-          </div>
         </div>
-
-        {/* VISUAL ANALYTICS SPRINT CHARTS (Point 2.6) */}
-        <ContributionChart members={members} tasks={tasks} />
 
         {/* WORKSPACE LAYOUT */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {/* LEFT 2 COLUMNS: Leaderboard & Task Management */}
+          {/* LEFT 2 COLUMNS: Team Contribution & Task Management */}
           <div data-anim="content-grid" className="lg:col-span-2 space-y-5">
-            {/* 1. KLASEMEN KONTRIBUSI ANGGOTA NYATA */}
-            <section className="bg-white dark:bg-[#0e121b] border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden shadow-xs">
-              <div className="px-3.5 sm:px-5 py-3 sm:py-3.5 min-h-13 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#121623] flex items-center justify-between gap-2.5 sm:gap-2">
+            {/* 1. KONTRIBUSI TIM (TABEL / GRAFIK) */}
+            <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2">
-                  <div className="p-1 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">
-                    <Trophy className="w-4 h-4" />
-                  </div>
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-950 dark:text-white">
-                    Klasemen Tim
+                  <Trophy className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                  <h2 className="text-sm font-semibold text-zinc-950 dark:text-white">
+                    Kontribusi Tim
                   </h2>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <button
-                    onClick={(e) => {
-                      engine.animateButtonPress(e.currentTarget);
-                      setShowAddMemberModal(true);
-                    }}
-                    className="h-8 sm:h-8.5 px-2.5 sm:px-3 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white border border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-600 active:scale-95 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer touch-manipulation shadow-xs"
-                    title="Tambah anggota kelompok"
-                  >
-                    <Plus className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Tambah</span>
-                  </button>
+                  <div className="inline-flex items-center bg-zinc-100 dark:bg-zinc-800 p-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setTeamViewMode('table')}
+                      className={`px-2.5 py-1 rounded text-xs font-medium transition cursor-pointer ${
+                        teamViewMode === 'table'
+                          ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-white shadow-2xs'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      Tabel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTeamViewMode('chart')}
+                      className={`px-2.5 py-1 rounded text-xs font-medium transition cursor-pointer ${
+                        teamViewMode === 'chart'
+                          ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-white shadow-2xs'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      Grafik
+                    </button>
+                  </div>
 
-                  <button
-                    onClick={(e) => {
-                      engine.animateButtonPress(e.currentTarget);
-                      handleClearDummy();
-                    }}
-                    className="h-8 sm:h-8.5 px-2.5 rounded-md bg-zinc-100 hover:bg-red-50 dark:bg-zinc-900 dark:hover:bg-red-950/40 active:scale-95 border border-zinc-300 dark:border-zinc-800 hover:border-red-300 dark:hover:border-red-800/50 text-xs text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-300 transition cursor-pointer touch-manipulation"
-                    title="Hapus data dummy bawaan"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {isTechLead && (
+                    <button
+                      onClick={(e) => {
+                        engine.animateButtonPress(e.currentTarget);
+                        setShowAddMemberModal(true);
+                      }}
+                      className="h-8 px-2.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-300 dark:border-zinc-700 text-xs font-medium flex items-center gap-1 transition cursor-pointer touch-manipulation"
+                      title="Tambah anggota kelompok (Khusus Tech Lead)"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Tambah</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              {/* Table with Safe Horizontal Scroll & Clean Fit on Mobile */}
+              {teamViewMode === 'chart' ? (
+                <div className="p-3 sm:p-4">
+                  <ContributionChart members={members} tasks={tasks} />
+                </div>
+              ) : (
+              /* Table with Safe Horizontal Scroll & Clean Fit on Mobile */
               <div className="overflow-x-auto touch-scroll no-scrollbar" data-lenis-prevent>
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-[#0a0d14] text-zinc-500 dark:text-zinc-400 font-mono text-[11px]">
-                      <th className="py-2.5 sm:py-3 px-1.5 sm:px-4 w-10 sm:w-16 text-center">Rank</th>
-                      <th className="py-2.5 sm:py-3 px-1.5 sm:px-4">Developer</th>
-                      <th className="py-2.5 sm:py-3 px-1.5 sm:px-4 text-center">Commit</th>
-                      <th className="py-2.5 sm:py-3 px-1.5 sm:px-4 text-center">Tugas</th>
-                      <th className="hidden md:table-cell py-2.5 sm:py-3 px-4 text-right">
+                    <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900/30 text-zinc-500 dark:text-zinc-400 text-[11px]">
+                      <th className="py-2.5 px-2 sm:px-4 w-10 sm:w-14 text-center font-medium">#</th>
+                      <th className="py-2.5 px-2 sm:px-4 font-medium">Developer</th>
+                      <th className="py-2.5 px-2 sm:px-4 text-center font-medium">Commit</th>
+                      <th className="py-2.5 px-2 sm:px-4 text-center font-medium">Tugas</th>
+                      <th className="hidden md:table-cell py-2.5 px-4 text-right font-medium">
                         Status
                       </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800/60">
                     {members.map((member, index) => {
-                      // Developer dinyatakan aktif murni berdasarkan jumlah commit (> 0)
                       const isActive = member.total_commits > 0;
                       const isSelected = selectedAssignee?.toLowerCase() === member.github_username.toLowerCase();
 
@@ -1353,84 +1244,79 @@ export function DashboardPage() {
                             setSelectedAssignee((prev) => (prev?.toLowerCase() === member.github_username.toLowerCase() ? null : member.github_username));
                             setCurrentPage(1);
                           }}
-                          className={`hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 transition cursor-pointer ${isSelected
+                          className={`hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition cursor-pointer ${isSelected
                               ? 'bg-blue-50/80 dark:bg-blue-950/30'
                               : ''
                             }`}
                           title={`Klik untuk memfilter kartu tugas @${member.github_username}`}
                         >
-                          <td className="py-2.5 sm:py-3 px-1.5 sm:px-4 text-center">
-                            <span
-                              className={`inline-flex items-center justify-center font-mono text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded-md ${index === 0
-                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 shadow-xs'
-                                  : index === 1
-                                    ? 'bg-zinc-200 dark:bg-zinc-700/40 text-zinc-700 dark:text-zinc-200 border border-zinc-300 dark:border-zinc-600/50 shadow-xs'
-                                    : index === 2
-                                      ? 'bg-amber-900/15 text-amber-800 dark:text-amber-400 border border-amber-800/30 shadow-xs'
-                                      : 'text-zinc-500'
-                                }`}
-                            >
-                              #{index + 1}
-                            </span>
+                          <td className="py-2.5 px-2 sm:px-4 text-center font-mono text-zinc-500 dark:text-zinc-400">
+                            {index + 1}
                           </td>
-                          <td className="py-2.5 sm:py-3 px-1.5 sm:px-4">
-                            <div className="flex items-center gap-2 sm:gap-3">
+                          <td className="py-2.5 px-2 sm:px-4">
+                            <div className="flex items-center gap-2.5">
                               <AvatarWithFallback username={member.github_username} name={member.name} />
                               <div className="min-w-0">
-                                <div className="font-semibold text-zinc-950 dark:text-white flex items-center gap-1.5 flex-wrap">
+                                <div className="font-medium text-zinc-950 dark:text-white flex items-center gap-1.5 flex-wrap">
                                   <span>{member.name}</span>
+                                  {isTechLead ? (
+                                    <select
+                                      aria-label={`Ubah role ${member.github_username}`}
+                                      value={member.role || 'member'}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={(e) => {
+                                        e.stopPropagation();
+                                        handleChangeMemberRole(
+                                          member.github_username,
+                                          e.target.value as 'lead' | 'member'
+                                        );
+                                      }}
+                                      className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                                    >
+                                      <option value="member">Member</option>
+                                      <option value="lead">Tech Lead</option>
+                                    </select>
+                                  ) : member.role === 'lead' ? (
+                                    <span className="text-[10px] bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 px-1.5 py-0.2 rounded font-mono font-medium">
+                                      Lead
+                                    </span>
+                                  ) : null}
                                   {isSelected && (
-                                    <span className="text-[10px] bg-blue-600 text-white px-1.5 py-0.2 rounded-md font-mono font-medium">
+                                    <span className="text-[10px] bg-blue-600 text-white px-1.5 py-0.2 rounded font-mono font-medium">
                                       Difilter
                                     </span>
                                   )}
-                                  {isActive && (
-                                    <span className="md:hidden w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="Aktif"></span>
-                                  )}
                                 </div>
-                                <div className="flex items-center gap-2 mt-0.5">
-                                  <a
-                                    href={`https://github.com/${member.github_username}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-[11px] font-mono text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white flex items-center gap-1 group/gh transition"
-                                  >
-                                    <span>@{member.github_username}</span>
-                                    <ExternalLink className="w-2.5 h-2.5 opacity-50 group-hover/gh:opacity-100 transition shrink-0" />
-                                  </a>
-                                </div>
+                                <a
+                                  href={`https://github.com/${member.github_username}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="text-[11px] font-mono text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white inline-flex items-center gap-1 transition"
+                                >
+                                  <span>@{member.github_username}</span>
+                                  <ExternalLink className="w-2.5 h-2.5 opacity-60 shrink-0" />
+                                </a>
                               </div>
                             </div>
                           </td>
-                          <td className="py-2.5 sm:py-3 px-1.5 sm:px-4 text-center">
-                            <span className="font-mono text-xs font-bold px-2 sm:px-2.5 py-1 rounded-md bg-zinc-100 dark:bg-zinc-800/90 text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700 shadow-xs">
-                              {member.total_commits}
-                            </span>
+                          <td className="py-2.5 px-2 sm:px-4 text-center font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                            {member.total_commits}
                           </td>
-                          <td className="py-2.5 sm:py-3 px-1.5 sm:px-4 text-center">
-                            <span className="font-mono text-xs font-bold px-2 sm:px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 shadow-xs">
-                              {member.tasks_done}
-                            </span>
+                          <td className="py-2.5 px-2 sm:px-4 text-center font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                            {member.tasks_done}
                           </td>
-                          <td className="hidden md:table-cell py-2.5 sm:py-3 px-4 text-right">
-                            <div className="inline-flex items-center gap-2">
-                              {isActive ? (
-                                <span
-                                  className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-200 dark:border-emerald-500/20 text-xs font-medium"
-                                  title="Developer aktif berkontribusi"
-                                >
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                  Aktif
-                                </span>
-                              ) : (
-                                <span
-                                  className="inline-flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400 bg-zinc-100 dark:bg-zinc-800/60 px-2.5 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 text-xs"
-                                  title="Belum ada riwayat commit"
-                                >
-                                  Standby
-                                </span>
-                              )}
-                            </div>
+                          <td className="hidden md:table-cell py-2.5 px-4 text-right">
+                            {isActive ? (
+                              <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 text-xs font-medium">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                Aktif
+                              </span>
+                            ) : (
+                              <span className="text-zinc-500 dark:text-zinc-400 text-xs">
+                                Standby
+                              </span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1438,44 +1324,43 @@ export function DashboardPage() {
                   </tbody>
                 </table>
               </div>
+              )}
             </section>
 
-            {/* 2. DAFTAR TUGAS PROYEK - FILAMENT V5 DATA TABLE */}
-            <section className="bg-white dark:bg-[#0e121b] border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden shadow-xs">
+            {/* 2. DAFTAR TUGAS PROYEK */}
+            <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden">
               {/* Table Top Toolbar */}
-              <div className="p-3.5 sm:p-5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-[#121623] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="p-1.5 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 shrink-0">
-                    <CheckSquare className="w-4 h-4" />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-950 dark:text-white">
-                      Daftar Tugas
-                    </h2>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-700">
-                      {totalResults}
-                    </span>
-                  </div>
+              <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <CheckSquare className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                  <h2 className="text-sm font-semibold text-zinc-950 dark:text-white">
+                    Daftar Tugas
+                  </h2>
+                  <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+                    {totalResults}
+                  </span>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      engine.animateButtonPress(e.currentTarget);
-                      setShowAddTaskModal(true);
-                    }}
-                    className="h-8.5 px-3 rounded-md bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white active:scale-95 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer touch-manipulation shadow-xs"
-                    title="Tambah tugas baru"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tambah</span>
-                  </button>
-                </div>
+                {isTechLead && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        engine.animateButtonPress(e.currentTarget);
+                        setShowAddTaskModal(true);
+                      }}
+                      className="h-8 px-3 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 active:scale-95 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer touch-manipulation"
+                      title="Tambah tugas baru (Khusus Tech Lead)"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tambah</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Table Controls: Search & Segmented Status Filters */}
-              <div className="p-3.5 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0a0d14] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+              <div className="p-3.5 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
                 {/* Search Bar */}
                 <div className="relative flex-1">
                   <Search className="w-4 h-4 absolute left-3 top-2.5 text-zinc-400 dark:text-zinc-500 pointer-events-none" />
@@ -1491,7 +1376,7 @@ export function DashboardPage() {
                     placeholder="Cari tugas..."
                     autoComplete="off"
                     aria-label="Cari tugas"
-                    className="w-full h-9 pl-9 pr-8 rounded-md bg-zinc-50 dark:bg-[#121624] border border-zinc-300 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-200 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-hidden focus:border-blue-500 transition shadow-inner"
+                    className="w-full h-9 pl-9 pr-8 rounded-md bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-200 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-hidden focus:border-zinc-400 dark:focus:border-zinc-600 transition"
                   />
                   {searchQuery && (
                     <button
@@ -1508,8 +1393,8 @@ export function DashboardPage() {
                   )}
                 </div>
 
-                {/* Status Filter Tabs (Filament style pills with counts) */}
-                <div className="grid grid-cols-4 sm:flex items-center gap-1 bg-zinc-100 dark:bg-[#121623] p-1 rounded-md border border-zinc-200 dark:border-zinc-800 text-xs shrink-0">
+                {/* Status Filter Tabs */}
+                <div className="grid grid-cols-4 sm:flex items-center gap-1 bg-zinc-100 dark:bg-zinc-950 p-1 rounded-md border border-zinc-200 dark:border-zinc-800 text-xs shrink-0">
                   {(['ALL', 'In Progress', 'Done', 'To Do'] as const).map((tab) => {
                     const count = tab === 'ALL'
                       ? tasks.length
@@ -1524,8 +1409,8 @@ export function DashboardPage() {
                           setStatusFilter(tab);
                           setCurrentPage(1);
                         }}
-                        className={`px-2.5 py-1 rounded-md text-[11px] sm:text-xs font-medium transition active:scale-95 cursor-pointer text-center truncate flex items-center justify-center gap-1 ${statusFilter === tab
-                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs border border-zinc-300 dark:border-zinc-700 font-semibold'
+                        className={`px-2.5 py-1 rounded text-[11px] sm:text-xs font-medium transition cursor-pointer text-center truncate flex items-center justify-center gap-1 ${statusFilter === tab
+                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-2xs font-semibold'
                             : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                           }`}
                       >
@@ -1562,15 +1447,15 @@ export function DashboardPage() {
               )}
 
               {/* Table Data View */}
-              <div className="overflow-x-auto touch-scroll" data-lenis-prevent>
+              <div className="overflow-x-auto touch-scroll no-scrollbar" data-lenis-prevent>
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0a0d14] text-zinc-500 dark:text-zinc-400 font-mono text-[11px]">
-                      <th className="py-2.5 sm:py-3 px-3 sm:px-4 w-28">Kode</th>
-                      <th className="py-2.5 sm:py-3 px-3 sm:px-4 min-w-50">Judul</th>
-                      <th className="py-2.5 sm:py-3 px-3 sm:px-4 min-w-35">Assignee</th>
-                      <th className="py-2.5 sm:py-3 px-3 sm:px-4 text-center w-32">Status</th>
-                      <th className="py-2.5 sm:py-3 px-3 sm:px-4 text-right w-16">Aksi</th>
+                    <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900/30 text-zinc-500 dark:text-zinc-400 text-[11px]">
+                      <th className="py-2.5 px-4 font-medium whitespace-nowrap">Kode</th>
+                      <th className="py-2.5 px-3 font-medium">Judul</th>
+                      <th className="py-2.5 px-3 font-medium whitespace-nowrap">Assignee</th>
+                      <th className="py-2.5 px-3 text-center font-medium whitespace-nowrap">Status</th>
+                      <th className="py-2.5 px-4 text-right font-medium whitespace-nowrap">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800/60">
@@ -1590,125 +1475,121 @@ export function DashboardPage() {
                         const isDone = task.status === 'Done';
                         const isInProgress = task.status === 'In Progress';
                         const isOwner = task.assignee.toLowerCase() === currentUser.toLowerCase();
-                        const isTechLead = currentUser.toLowerCase() === 'denoyey';
+                        const canManageTask = isOwner || isTechLead;
 
                         return (
                           <tr
                             key={task.id}
-                            className="hover:bg-zinc-50 dark:hover:bg-zinc-800/25 transition group"
+                            className="hover:bg-zinc-50/80 dark:hover:bg-zinc-800/30 transition group"
                           >
-                            <td className="py-3 px-3 sm:px-4 whitespace-nowrap">
-                              <span className="font-mono font-bold text-xs text-zinc-900 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 px-2.5 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 shadow-2xs">
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span className="font-mono text-xs font-medium text-zinc-500 dark:text-zinc-400">
                                 #{task.task_code}
                               </span>
                             </td>
-                            <td className="py-3 px-3 sm:px-4">
+                            <td className="py-3 px-3 min-w-40">
                               <div className="font-medium text-zinc-950 dark:text-white leading-snug">
                                 {task.title}
                               </div>
                             </td>
-                            <td className="py-3 px-3 sm:px-4 whitespace-nowrap">
+                            <td className="py-3 px-3 whitespace-nowrap">
                               <div className="flex items-center gap-2">
-                                <AvatarWithFallback username={task.assignee} name={task.assignee} />
-                                <span className="font-mono text-[11px] text-zinc-600 dark:text-zinc-400">
+                                <AvatarWithFallback
+                                  username={task.assignee}
+                                  name={task.assignee}
+                                  className="w-5 h-5 rounded-full border border-zinc-200 dark:border-zinc-700 shrink-0"
+                                />
+                                <span className={`font-mono text-xs ${isOwner ? 'font-semibold text-zinc-900 dark:text-white' : 'text-zinc-600 dark:text-zinc-400'}`}>
                                   @{task.assignee}
                                 </span>
                                 {isOwner && (
-                                  <span className="text-[9px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-800">
-                                    Tugas Anda
+                                  <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                                    • Anda
                                   </span>
                                 )}
                               </div>
                             </td>
-                            <td className="py-2.5 sm:py-3 px-3 sm:px-4 text-center whitespace-nowrap">
-                              <div className="inline-flex items-center relative">
-                                <select
-                                  id={`task-status-select-${task.id}`}
-                                  name={`task_status_${task.id}`}
-                                  value={task.status}
-                                  disabled={updatingTaskId === task.id}
-                                  onChange={(e) => {
-                                    const newStatus = e.target.value as 'To Do' | 'In Progress' | 'Done';
-                                    if (!isOwner && !isTechLead) {
-                                      setActiveToast({
-                                        title: 'Akses Ditolak (Bukan Pemilik Tugas)',
-                                        desc: `Anda aktif sebagai @${currentUser}. Hanya @${task.assignee} atau Tech Lead yang berhak mengubah status #${task.task_code}.`,
-                                      });
-                                      setTimeout(() => setActiveToast(null), 4000);
-                                      return;
-                                    }
-                                    handleUpdateTaskStatus(task.id, newStatus);
-                                  }}
-                                  aria-label={`Ubah status tugas #${task.task_code}`}
-                                  className={`appearance-none cursor-pointer text-[11px] font-semibold pl-6 pr-6 py-1 rounded-md border transition shadow-2xs focus:outline-hidden disabled:opacity-60 ${isDone
-                                      ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/30'
-                                      : isInProgress
-                                        ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-500/30'
-                                        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
-                                    }`}
-                                >
-                                  <option value="To Do" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">To Do</option>
-                                  <option value="In Progress" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">In Progress</option>
-                                  <option value="Done" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">Done</option>
-                                </select>
+                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                              {canManageTask ? (
+                                <div className="inline-flex items-center relative">
+                                  <select
+                                    id={`task-status-select-${task.id}`}
+                                    name={`task_status_${task.id}`}
+                                    value={task.status}
+                                    disabled={updatingTaskId === task.id}
+                                    onChange={(e) => {
+                                      const newStatus = e.target.value as 'To Do' | 'In Progress' | 'Done';
+                                      handleUpdateTaskStatus(task.id, newStatus);
+                                    }}
+                                    aria-label={`Ubah status tugas #${task.task_code}`}
+                                    className={`appearance-none cursor-pointer text-[11px] font-medium pl-5 pr-6 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 transition focus:outline-hidden focus:border-zinc-400 disabled:opacity-60 ${isDone
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : isInProgress
+                                          ? 'text-amber-700 dark:text-amber-400'
+                                          : 'text-zinc-700 dark:text-zinc-300'
+                                      }`}
+                                  >
+                                    <option value="To Do" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">To Do</option>
+                                    <option value="In Progress" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">In Progress</option>
+                                    <option value="Done" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">Done</option>
+                                  </select>
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full absolute left-2 pointer-events-none ${isDone
+                                        ? 'bg-emerald-500'
+                                        : isInProgress
+                                          ? 'bg-amber-500'
+                                          : 'bg-zinc-400'
+                                      }`}
+                                  />
+                                  <ChevronDown className="w-3 h-3 absolute right-2 pointer-events-none text-zinc-400" />
+                                </div>
+                              ) : (
                                 <span
-                                  className={`w-1.5 h-1.5 rounded-full absolute left-2.5 pointer-events-none ${isDone
-                                      ? 'bg-emerald-500 animate-pulse'
+                                  className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${isDone
+                                      ? 'text-emerald-600 dark:text-emerald-400'
                                       : isInProgress
-                                        ? 'bg-amber-500'
-                                        : 'bg-zinc-400'
+                                        ? 'text-amber-600 dark:text-amber-400'
+                                        : 'text-zinc-500 dark:text-zinc-400'
                                     }`}
-                                />
-                                <ChevronDown className="w-3 h-3 absolute right-2 pointer-events-none text-current opacity-70" />
-                              </div>
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${isDone ? 'bg-emerald-500' : isInProgress ? 'bg-amber-500' : 'bg-zinc-400'}`}
+                                  />
+                                  {task.status}
+                                </span>
+                              )}
                             </td>
-                            <td className="py-3 px-3 sm:px-4 text-right whitespace-nowrap">
-                              <div className="flex items-center justify-end gap-1">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    engine.animateButtonPress(e.currentTarget);
-                                    handleSyncTaskToTerminal(task);
-                                  }}
-                                  className="p-1.5 rounded-md text-zinc-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 active:scale-95 transition cursor-pointer"
-                                  title={`Buka & Sinkronkan #${task.task_code} di Terminal Git`}
-                                  aria-label={`Buka #${task.task_code} di Terminal`}
-                                >
-                                  <Terminal className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    engine.animateButtonPress(e.currentTarget);
-                                    if (!isOwner && !isTechLead) {
-                                      setActiveToast({
-                                        title: 'Akses Ditolak (Bukan Pemilik Tugas)',
-                                        desc: `Anda aktif sebagai @${currentUser}. Hanya @${task.assignee} atau Tech Lead yang berhak mengedit tugas #${task.task_code}.`,
-                                      });
-                                      setTimeout(() => setActiveToast(null), 4000);
-                                      return;
-                                    }
-                                    setEditingTask(task);
-                                  }}
-                                  className="p-1.5 rounded-md text-zinc-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-500/10 active:scale-95 transition cursor-pointer"
-                                  title={`Edit tugas #${task.task_code}`}
-                                  aria-label={`Edit tugas ${task.task_code}`}
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    engine.animateButtonPress(e.currentTarget);
-                                    handleDeleteTask(task.id);
-                                  }}
-                                  className="p-1.5 rounded-md text-zinc-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10 active:scale-95 transition cursor-pointer"
-                                  title={`Hapus tugas #${task.task_code}`}
-                                  aria-label={`Hapus tugas ${task.task_code}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              {canManageTask ? (
+                                <div className="inline-flex items-center justify-end gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      engine.animateButtonPress(e.currentTarget);
+                                      setEditingTask(task);
+                                    }}
+                                    className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                                    title={`Edit tugas #${task.task_code}`}
+                                    aria-label={`Edit tugas ${task.task_code}`}
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      engine.animateButtonPress(e.currentTarget);
+                                      handleDeleteTask(task.id);
+                                    }}
+                                    className="p-1.5 rounded-md text-zinc-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition cursor-pointer"
+                                    title={`Hapus tugas #${task.task_code}`}
+                                    aria-label={`Hapus tugas ${task.task_code}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-zinc-300 dark:text-zinc-700 font-mono text-xs select-none">—</span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1719,7 +1600,7 @@ export function DashboardPage() {
               </div>
 
               {/* Pagination Footer */}
-              <div className="border-t border-zinc-200 dark:border-zinc-800 px-3.5 sm:px-5 py-2.5 bg-zinc-50/80 dark:bg-[#121623] flex items-center justify-between text-xs font-mono">
+              <div className="border-t border-zinc-200 dark:border-zinc-800 px-4 py-2.5 bg-zinc-50/50 dark:bg-zinc-900/50 flex items-center justify-between text-xs font-mono">
                 {/* Result count */}
                 <div className="text-zinc-500 dark:text-zinc-400 text-[11px]">
                   {totalResults === 0 ? (
@@ -1792,34 +1673,34 @@ export function DashboardPage() {
             </section>
           </div>
 
-          {/* RIGHT 1 COLUMN: SEPARATE WEBHOOK STREAM & TERMINAL GIT CARDS */}
+          {/* RIGHT 1 COLUMN: WEBHOOK STREAM & TERMINAL GIT */}
           <aside data-anim="content-grid" className="space-y-5 lg:self-start">
-            {/* CARD 1: AKTIVITAS WEBHOOK (PROGRESSIVE FEED, NO CRAMPED SCROLL) */}
-            <section className="bg-white dark:bg-[#0c0f17] border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden flex flex-col shadow-xs">
+            {/* CARD 1: AKTIVITAS WEBHOOK */}
+            <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden flex flex-col">
               {/* Header */}
-              <div className="px-4 py-3 min-h-11.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 bg-zinc-50/80 dark:bg-[#0e121b] shrink-0">
+              <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 bg-zinc-50/70 dark:bg-zinc-900/50 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <h3 className="text-xs font-semibold text-zinc-950 dark:text-white truncate">
+                  <Activity className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                  <h3 className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
                     Aktivitas Webhook
                   </h3>
-                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 shrink-0">
+                  <span className="text-[11px] font-mono px-1.5 py-0.2 rounded bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 shrink-0">
                     {filteredLogs.length}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
                   <div className="flex items-center gap-1.5 text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-medium">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
                     <span>Live</span>
                   </div>
-                  {logs.length > 5 && (
+                  {sessionLogs.length > 5 && (
                     <button
                       type="button"
                       onClick={() => setShowAllLogsModal(true)}
                       className="p-1 rounded-md text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition cursor-pointer"
-                      title="Buka riwayat log lengkap"
-                      aria-label="Buka riwayat log lengkap"
+                      title="Buka riwayat log sesi lengkap"
+                      aria-label="Buka riwayat log sesi lengkap"
                     >
                       <Maximize2 className="w-3.5 h-3.5" />
                     </button>
@@ -1827,8 +1708,8 @@ export function DashboardPage() {
                 </div>
               </div>
 
-              {/* Stream Search & Author Filter Bar */}
-              <div className="p-2.5 bg-zinc-50/50 dark:bg-[#0e121b]/60 border-b border-zinc-200 dark:border-zinc-800 space-y-2 shrink-0">
+              {/* Stream Search Bar (Scoped to Active Session) */}
+              <div className="p-2.5 bg-zinc-50/50 dark:bg-zinc-900/40 border-b border-zinc-200 dark:border-zinc-800 space-y-2 shrink-0">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
                   <input
@@ -1840,10 +1721,10 @@ export function DashboardPage() {
                       setLogSearchQuery(e.target.value);
                       setVisibleLogCount(5);
                     }}
-                    placeholder="Cari log..."
+                    placeholder={`Cari log @${currentUser}...`}
                     autoComplete="off"
                     aria-label="Cari log stream"
-                    className="w-full pl-8 pr-7 py-1.5 rounded-md bg-white dark:bg-[#090b10] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 text-xs font-mono focus:outline-hidden focus:border-zinc-400 dark:focus:border-zinc-600 transition shadow-2xs"
+                    className="w-full pl-8 pr-7 py-1.5 rounded-md bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 text-xs font-mono focus:outline-hidden focus:border-zinc-400 dark:focus:border-zinc-600 transition"
                   />
                   {logSearchQuery && (
                     <button
@@ -1860,52 +1741,13 @@ export function DashboardPage() {
                     </button>
                   )}
                 </div>
-
-                {/* Author filter horizontal bar */}
-                <div className="flex items-center gap-1 overflow-x-auto touch-scroll py-0.5 text-[10px] font-mono scrollbar-none">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLogAuthorFilter('ALL');
-                      setVisibleLogCount(5);
-                    }}
-                    className={`px-2 py-0.5 rounded-md transition cursor-pointer shrink-0 border ${
-                      logAuthorFilter === 'ALL'
-                        ? 'bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 font-semibold border-zinc-950 dark:border-white shadow-2xs'
-                        : 'bg-white dark:bg-[#090b10] text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:border-zinc-300'
-                    }`}
-                  >
-                    Semua ({logs.length})
-                  </button>
-                  {logAuthors.map((author) => {
-                    const isSelected = logAuthorFilter.toLowerCase() === author.toLowerCase();
-                    const count = logAuthorCounts.get(author.toLowerCase()) ?? 0;
-                    return (
-                      <button
-                        key={author}
-                        type="button"
-                        onClick={() => {
-                          setLogAuthorFilter(isSelected ? 'ALL' : author);
-                          setVisibleLogCount(5);
-                        }}
-                        className={`px-2 py-0.5 rounded-md transition cursor-pointer shrink-0 border ${
-                          isSelected
-                            ? 'bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 font-semibold border-zinc-950 dark:border-white shadow-2xs'
-                            : 'bg-white dark:bg-[#090b10] text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:border-zinc-300'
-                        }`}
-                      >
-                        @{author} ({count})
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
 
               {/* Streaming Output Body - Bounded only after expanding beyond 5 items */}
               <div
                 ref={streamContainerRef}
                 data-lenis-prevent
-                className={`bg-white dark:bg-[#0c0f17] divide-y divide-zinc-100 dark:divide-zinc-800/60 ${
+                className={`bg-white dark:bg-zinc-900 divide-y divide-zinc-100 dark:divide-zinc-800/60 ${
                   visibleLogCount > 5
                     ? 'max-h-115 overflow-y-auto touch-scroll overscroll-contain'
                     : ''
@@ -1913,13 +1755,12 @@ export function DashboardPage() {
               >
                 {displayedLogs.length === 0 ? (
                   <div className="text-center py-10 px-4 text-zinc-400 dark:text-zinc-600 text-xs space-y-2">
-                    <p>Tidak ada aktivitas webhook.</p>
-                    {(logSearchQuery || logAuthorFilter !== 'ALL') && (
+                    <p>Belum ada aktivitas webhook untuk @{currentUser}.</p>
+                    {logSearchQuery && (
                       <button
                         type="button"
                         onClick={() => {
                           setLogSearchQuery('');
-                          setLogAuthorFilter('ALL');
                           setVisibleLogCount(5);
                         }}
                         className="text-blue-600 dark:text-blue-400 underline cursor-pointer text-[11px]"
@@ -1979,203 +1820,12 @@ export function DashboardPage() {
                 </div>
               )}
             </section>
-
-            {/* CARD 2: TERMINAL GIT STANDALONE */}
-            <section
-              id="terminal-git-section"
-              className="bg-white dark:bg-[#0c0f17] border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden shadow-xs text-xs scroll-mt-20"
-            >
-              {/* Header Terminal Git */}
-              <div className="px-4 py-3 min-h-11.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 bg-zinc-50/80 dark:bg-[#0e121b]">
-                <div className="flex items-center gap-2">
-                  <div className="p-1 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-700 shrink-0">
-                    <Terminal className="w-3.5 h-3.5" />
-                  </div>
-                  <h3 className="font-semibold text-zinc-950 dark:text-white text-xs">
-                    Terminal Git
-                  </h3>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(terminalCommand);
-                    setActiveToast({
-                      title: 'Tersalin',
-                      desc: 'Perintah disalin ke clipboard.',
-                    });
-                    setTimeout(() => setActiveToast(null), 3000);
-                  }}
-                  className="px-2 py-1 rounded-md bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-600 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-700 text-[11px] font-mono flex items-center gap-1 transition active:scale-95 cursor-pointer shadow-2xs shrink-0"
-                  title="Salin sintaks perintah"
-                >
-                  <Copy className="w-3 h-3" />
-                  <span>Salin</span>
-                </button>
-              </div>
-
-              <div className="p-3.5 sm:p-4 space-y-3">
-                {/* Form Selectors: Author & Quick Task Template */}
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="terminal-author-select" className="block text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
-                        Author
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setShowSwitchUserModal(true)}
-                        className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer font-medium"
-                      >
-                        Ganti Sesi
-                      </button>
-                    </div>
-                    <select
-                      id="terminal-author-select"
-                      name="terminal_author"
-                      value={selectedTerminalAuthor || currentUser || (members[0]?.github_username ?? 'denoyey')}
-                      onChange={(e) => {
-                        const newAuthor = e.target.value;
-                        setSelectedTerminalAuthor(newAuthor);
-                        handleSwitchActiveUser(newAuthor);
-                      }}
-                      className="w-full h-8 px-2 rounded-md bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 text-xs font-mono focus:outline-hidden focus:border-blue-500 transition cursor-pointer shadow-2xs"
-                    >
-                      {members.map((m) => (
-                        <option key={m.id} value={m.github_username}>
-                          @{m.github_username} ({m.total_commits}c)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="terminal-task-select" className="block text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
-                        Template
-                      </label>
-                      <span className="text-[10px] text-zinc-400 font-mono">Auto-Sync</span>
-                    </div>
-                    <select
-                      id="terminal-task-select"
-                      name="terminal_task_template"
-                      defaultValue=""
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (!val) return;
-                        if (val === 'CUSTOM') {
-                          setTerminalCommand('git commit -m "refactor(core): update konfigurasi dan penyesuaian sistem"');
-                        } else {
-                          const matchedTask = tasks.find((t) => t.task_code === val);
-                          if (matchedTask) {
-                            setTerminalCommand(`git commit -m "Selesaikan ${matchedTask.title.slice(0, 24)} [done #${matchedTask.task_code}]"`);
-                            if (matchedTask.assignee) {
-                              setSelectedTerminalAuthor(matchedTask.assignee);
-                              if (matchedTask.assignee.toLowerCase() !== currentUser.toLowerCase()) {
-                                handleSwitchActiveUser(matchedTask.assignee);
-                              }
-                            }
-                          }
-                        }
-                      }}
-                      className="w-full h-8 px-2 rounded-md bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 text-xs focus:outline-hidden focus:border-blue-500 transition cursor-pointer shadow-2xs"
-                    >
-                      <option value="" disabled>Pilih Tugas...</option>
-                      <optgroup label={`Tugas Anda (@${currentUser})`}>
-                        {tasks
-                          .filter((t) => t.assignee.toLowerCase() === currentUser.toLowerCase())
-                          .map((t) => (
-                            <option key={t.id} value={t.task_code}>
-                              #{t.task_code} - {t.title.slice(0, 22)} ({t.status})
-                            </option>
-                          ))}
-                      </optgroup>
-                      <optgroup label="Tugas Anggota Lain (Auto-Switch)">
-                        {tasks
-                          .filter((t) => t.assignee.toLowerCase() !== currentUser.toLowerCase())
-                          .map((t) => (
-                            <option key={t.id} value={t.task_code}>
-                              #{t.task_code} (@{t.assignee}) - {t.title.slice(0, 18)}
-                            </option>
-                          ))}
-                      </optgroup>
-                      <optgroup label="Lainnya">
-                        <option value="CUSTOM">Commit Umum / Refactor</option>
-                      </optgroup>
-                    </select>
-                  </div>
-                </div>
-
-                {/* macOS / Modern Developer Shell Console */}
-                <div className="rounded-md border border-zinc-300 dark:border-zinc-800 overflow-hidden bg-zinc-950 font-mono shadow-inner">
-                  {/* Console Top Window Bar */}
-                  <div className="px-3 py-1.5 bg-zinc-900/90 border-b border-zinc-800/80 flex items-center justify-between text-[10px] text-zinc-400 select-none">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-red-500/80" />
-                      <span className="w-2 h-2 rounded-full bg-amber-500/80" />
-                      <span className="w-2 h-2 rounded-full bg-emerald-500/80" />
-                      <span className="ml-1 text-zinc-400">si-patir ~/workspace</span>
-                    </div>
-                    <span className="text-zinc-500">bash</span>
-                  </div>
-
-                  {/* Console Body */}
-                  <div className="p-3 space-y-2">
-                    {terminalOutput && (
-                      <div className="text-[11px] text-zinc-400 border-b border-zinc-800/60 pb-1.5 leading-relaxed wrap-break-word">
-                        <span className="text-emerald-400 mr-1.5">➜</span>
-                        {terminalOutput}
-                      </div>
-                    )}
-
-                    <form onSubmit={handleExecuteTerminal} className="flex items-center gap-1.5">
-                      <span className="text-emerald-400 text-xs font-bold select-none shrink-0">
-                        @{selectedTerminalAuthor || (members[0]?.github_username ?? 'denoyey')} $
-                      </span>
-                      <input
-                        id="terminal-command-input"
-                        name="terminal_command"
-                        type="text"
-                        value={terminalCommand}
-                        onChange={(e) => setTerminalCommand(e.target.value)}
-                        placeholder='git commit -m "pesan [done #TASK-01]"'
-                        autoComplete="off"
-                        aria-label="Perintah git commit"
-                        className="flex-1 bg-transparent border-none text-zinc-100 placeholder-zinc-600 font-mono text-xs focus:outline-hidden p-0"
-                      />
-                    </form>
-                  </div>
-                </div>
-
-                {/* Bottom Action Row */}
-                <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
-                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    <kbd className="px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 font-mono text-[10px]">Enter ↵</kbd>
-                  </span>
-
-                  <button
-                    type="button"
-                    disabled={isTerminalSubmitting}
-                    onClick={(e) => handleExecuteTerminal(e)}
-                    className="h-8 px-3 rounded-md bg-zinc-950 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 font-medium text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95 disabled:opacity-50 shadow-xs"
-                    title="Jalankan commit"
-                  >
-                    {isTerminalSubmitting ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Play className="w-3 h-3 fill-current" />
-                    )}
-                    <span>{isTerminalSubmitting ? 'Memproses...' : 'Kirim ↵'}</span>
-                  </button>
-                </div>
-              </div>
-            </section>
           </aside>
         </div>
       </main>
 
       {/* FOOTER */}
-      <footer className="border-t border-zinc-200 dark:border-zinc-800 py-6 px-4 sm:px-6 lg:px-8 text-center text-xs text-zinc-500 dark:text-zinc-400 bg-white dark:bg-[#0b0e14] shrink-0">
+      <footer className="border-t border-zinc-200 dark:border-zinc-800 py-5 px-4 sm:px-6 lg:px-8 text-center text-xs text-zinc-500 dark:text-zinc-400 bg-white dark:bg-zinc-950 shrink-0">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 font-mono text-[11px]">
           <div>
             SI-PATIR v2.0.0 • Monitoring Tugas Real-Time
@@ -2362,6 +2012,32 @@ export function DashboardPage() {
                   className="w-full h-9 px-3 bg-zinc-50 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white font-mono text-base sm:text-xs focus:outline-hidden focus:border-blue-500 transition"
                 />
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="new-member-role" className="block text-zinc-600 dark:text-zinc-400 mb-1">Role</label>
+                  <select
+                    id="new-member-role"
+                    value={newMemberRole}
+                    onChange={(e) => setNewMemberRole(e.target.value as 'lead' | 'member')}
+                    className="w-full h-9 px-2.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white text-base sm:text-xs focus:outline-hidden focus:border-blue-500 transition cursor-pointer"
+                  >
+                    <option value="member">Member</option>
+                    <option value="lead">Tech Lead</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="new-member-password" className="block text-zinc-600 dark:text-zinc-400 mb-1">Password Login</label>
+                  <input
+                    id="new-member-password"
+                    type="password"
+                    placeholder="Default: sipatir123"
+                    value={newMemberPassword}
+                    onChange={(e) => setNewMemberPassword(e.target.value)}
+                    autoComplete="new-password"
+                    className="w-full h-9 px-3 bg-zinc-50 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white text-base sm:text-xs focus:outline-hidden focus:border-blue-500 transition"
+                  />
+                </div>
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -2423,14 +2099,14 @@ export function DashboardPage() {
       {/* FULL WEBHOOK ACTIVITY HISTORY MODAL */}
       <ActivityLogsModal
         isOpen={showAllLogsModal}
-        logs={logs}
-        authors={logAuthors}
+        logs={sessionLogs}
+        authors={[currentUser]}
         initialSearchQuery={logSearchQuery}
-        initialAuthorFilter={logAuthorFilter}
+        initialAuthorFilter="ALL"
         onClose={() => setShowAllLogsModal(false)}
       />
 
-      {/* MODAL PILIH PENGEMBANG / SESI PENGGUNA */}
+      {/* MODAL AKUN & LOGOUT */}
       {showSwitchUserModal && (
         <div
           data-lenis-prevent
@@ -2444,109 +2120,68 @@ export function DashboardPage() {
         >
           <div
             data-lenis-prevent
-            className="bg-white dark:bg-[#11141e] border border-zinc-200 dark:border-zinc-800 rounded-lg p-5 w-full max-w-lg shadow-2xl max-h-[90vh] overflow-y-auto touch-scroll overscroll-contain"
+            className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg p-5 w-full max-w-sm shadow-xl"
           >
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-200 dark:border-zinc-800">
-              <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                  <UserCheck className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">
-                    Pilih Sesi Pengembang Aktif
-                  </h3>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    Beralih akun untuk melakukan commit dan validasi kepemilikan tugas
-                  </p>
-                </div>
+            <div className="flex items-start justify-between pb-3 border-b border-zinc-200 dark:border-zinc-800">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">
+                  Akun Terautentikasi
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Sesi aktif dilindungi token HS256
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowSwitchUserModal(false)}
-                className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-white active:scale-95 transition cursor-pointer touch-manipulation"
+                className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer touch-manipulation"
                 aria-label="Tutup modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* List of Official Developers */}
-            <div className="mt-4 space-y-2.5">
-              {members.map((member) => {
-                const isCurrent = member.github_username.toLowerCase() === currentUser.toLowerCase();
-                const assignedTask = tasks.find((t) => t.assignee.toLowerCase() === member.github_username.toLowerCase());
-
-                return (
-                  <button
-                    key={member.id}
-                    type="button"
-                    onClick={() => {
-                      handleSwitchActiveUser(member.github_username);
-                      setShowSwitchUserModal(false);
-                    }}
-                    className={`w-full p-3 rounded-lg border text-left transition flex items-center justify-between gap-3 cursor-pointer ${
-                      isCurrent
-                        ? 'bg-emerald-50/80 dark:bg-emerald-950/25 border-emerald-500/40 ring-1 ring-emerald-500/30'
-                        : 'bg-zinc-50 hover:bg-zinc-100 dark:bg-zinc-900/60 dark:hover:bg-zinc-800/80 border-zinc-200 dark:border-zinc-800'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <AvatarWithFallback
-                        username={member.github_username}
-                        name={member.name}
-                        className="w-9 h-9 rounded-full border border-zinc-300 dark:border-zinc-700 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                            {member.name}
-                          </span>
-                          <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
-                            @{member.github_username}
-                          </span>
-                          {member.github_username.toLowerCase() === 'denoyey' && (
-                            <span className="text-[9px] font-semibold text-purple-700 dark:text-purple-300 bg-purple-100 dark:bg-purple-950/60 px-1.5 py-0.2 rounded border border-purple-300 dark:border-purple-800">
-                              Tech Lead
-                            </span>
-                          )}
-                        </div>
-                        {assignedTask ? (
-                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5 flex items-center gap-1">
-                            <span className="font-mono font-medium text-zinc-700 dark:text-zinc-300">
-                              #{assignedTask.task_code}:
-                            </span>
-                            <span className="truncate">{assignedTask.title}</span>
-                          </div>
-                        ) : (
-                          <div className="text-[11px] text-zinc-400 italic mt-0.5">
-                            {member.total_commits} total commits
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="shrink-0 flex items-center gap-1.5">
-                      {isCurrent ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500 text-white shadow-xs">
-                          <Check className="w-3 h-3" />
-                          Aktif
-                        </span>
-                      ) : (
-                        <span className="text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 font-medium">
-                          Pilih
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
+            <div className="mt-4 p-3 rounded-md bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex items-center gap-3">
+              <AvatarWithFallback
+                username={currentUser}
+                name={authUser.name}
+                className="w-10 h-10 rounded-full border border-zinc-200 dark:border-zinc-700 shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-zinc-950 dark:text-white flex items-center gap-1.5">
+                  <span>{authUser.name}</span>
+                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                    {isTechLead ? 'Tech Lead' : 'Anggota'}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                  @{currentUser}
+                </div>
+              </div>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed flex items-start gap-1.5">
-              <span className="text-blue-500 dark:text-blue-400 font-bold shrink-0">ℹ</span>
-              <span>
-                Setiap anggota tim hanya berwenang melakukan git commit dan mengubah status tugas yang ditugaskan kepada dirinya. Tech Lead (@denoyey) memiliki hak akses penuh.
-              </span>
+            <p className="mt-3 text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+              {isTechLead
+                ? 'Anda memiliki akses penuh untuk mengelola anggota tim, tugas, dan konfigurasi proyek.'
+                : 'Anda hanya dapat mengirim commit dan mengubah status tugas milik Anda sendiri.'}
+            </p>
+
+            <div className="mt-4 pt-3 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSwitchUserModal(false)}
+                className="h-8 px-3 rounded-md border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="h-8 px-3 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Logout / Ganti Akun</span>
+              </button>
             </div>
           </div>
         </div>

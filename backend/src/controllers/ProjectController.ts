@@ -1,13 +1,22 @@
 import { Request, Response } from 'express';
 import { Server as SocketServer } from 'socket.io';
 import { ProjectRepository } from '../database/repositories/ProjectRepository.js';
+import { MemberRepository } from '../database/repositories/MemberRepository.js';
+import { ActivityLogRepository } from '../database/repositories/ActivityLogRepository.js';
+import { GitHubIntegrationService } from '../services/GitHubIntegrationService.js';
 
 export class ProjectController {
   private projectRepo: ProjectRepository;
+  private memberRepo: MemberRepository;
+  private logRepo: ActivityLogRepository;
+  private githubService: GitHubIntegrationService;
   private io?: SocketServer;
 
   constructor(io?: SocketServer) {
     this.projectRepo = new ProjectRepository();
+    this.memberRepo = new MemberRepository();
+    this.logRepo = new ActivityLogRepository();
+    this.githubService = new GitHubIntegrationService();
     this.io = io;
   }
 
@@ -87,6 +96,12 @@ export class ProjectController {
         return;
       }
 
+      // Daftarkan Tech Lead / pembuat proyek sebagai anggota awal di proyek baru
+      const creatorUsername = req.authUser?.username || 'denoyey';
+      const creatorName = req.authUser?.name || 'Deni';
+      await this.memberRepo.createMember(creatorName, creatorUsername, project.id);
+
+      await this.githubService.syncRealContributors(project.id, project.github_repo);
       this.io?.emit('project_updated', { type: 'PROJECT_CREATED', project });
 
       res.status(201).json({
@@ -108,10 +123,21 @@ export class ProjectController {
         return;
       }
 
+      const existing = await this.projectRepo.findById(numId);
+      if (!existing) {
+        res.status(404).json({ success: false, error: `Proyek dengan ID ${numId} tidak ditemukan.` });
+        return;
+      }
+
       const updated = await this.projectRepo.update(numId, req.body);
       if (!updated) {
         res.status(404).json({ success: false, error: `Proyek dengan ID ${numId} tidak ditemukan.` });
         return;
+      }
+
+      if (updated.github_repo.toLowerCase() !== existing.github_repo.toLowerCase()) {
+        await this.logRepo.clearByProject(numId);
+        await this.githubService.syncRealContributors(numId, updated.github_repo);
       }
 
       this.io?.emit('project_updated', { type: 'PROJECT_UPDATED', project: updated });

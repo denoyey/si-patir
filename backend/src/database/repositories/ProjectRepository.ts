@@ -70,12 +70,20 @@ export class ProjectRepository {
     );
   }
 
+  private normalizeGithubRepo(raw: string): string {
+    return raw
+      .trim()
+      .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+      .replace(/\.git$/i, '')
+      .replace(/^\/+|\/+$/g, '');
+  }
+
   public async create(
     data: Omit<IProject, 'id' | 'created_at' | 'updated_at'>
   ): Promise<IProject | null> {
     const cleanName = data.name.trim();
     const cleanSlug = (data.slug || cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-')).replace(/^-|-$/g, '');
-    const cleanRepo = data.github_repo.trim();
+    const cleanRepo = this.normalizeGithubRepo(data.github_repo);
 
     if (this.db.isConnected() && this.db.getPool()) {
       try {
@@ -129,7 +137,7 @@ export class ProjectRepository {
     const updated = {
       name: data.name !== undefined ? data.name.trim() : existing.name,
       slug: data.slug !== undefined ? data.slug.trim() : existing.slug,
-      github_repo: data.github_repo !== undefined ? data.github_repo.trim() : existing.github_repo,
+      github_repo: data.github_repo !== undefined ? this.normalizeGithubRepo(data.github_repo) : existing.github_repo,
       github_webhook_secret:
         data.github_webhook_secret !== undefined
           ? data.github_webhook_secret.trim()
@@ -216,6 +224,17 @@ export class ProjectRepository {
       return true;
     }
     return false;
+  }
+
+  public async resolveProjectId(rawId?: unknown): Promise<number> {
+    if (rawId !== undefined && rawId !== null && rawId !== '') {
+      const parsed = parseInt(String(rawId), 10);
+      if (!isNaN(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+    const active = await this.findActive();
+    return active?.id || 1;
   }
 }
 

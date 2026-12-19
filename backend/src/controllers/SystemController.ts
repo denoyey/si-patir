@@ -123,7 +123,8 @@ export class SystemController {
 
   public getLogs = async (req: Request, res: Response): Promise<void> => {
     try {
-      const logs = await this.logRepo.findAll(50);
+      const projectId = await this.projectRepo.resolveProjectId(req.query.projectId);
+      const logs = await this.logRepo.findAll(50, projectId);
       res.status(200).json(logs);
     } catch {
       res.status(500).json({ success: false, error: 'Failed to retrieve logs' });

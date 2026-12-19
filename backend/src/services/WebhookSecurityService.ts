@@ -12,8 +12,12 @@ export class WebhookSecurityService {
    * Verifikasi tanda tangan HMAC SHA-256 dari GitHub.
    * Kebal terhadap Timing Attack melalui crypto.timingSafeEqual.
    */
-  public verifyGitHubSignature(rawBody: string | Buffer, signatureHeader: string | undefined): boolean {
-    const secret = this.config.githubWebhookSecret;
+  public verifyGitHubSignature(
+    rawBody: string | Buffer,
+    signatureHeader: string | undefined,
+    customSecret?: string
+  ): boolean {
+    const secret = customSecret || this.config.githubWebhookSecret;
 
     // Jika signature header tidak disertakan
     if (!signatureHeader || !signatureHeader.startsWith('sha256=')) {

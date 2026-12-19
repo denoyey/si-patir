@@ -52,6 +52,16 @@ SI-PATIR mengadopsi prinsip **Zero Trust Architecture** dan pertahanan berlapis 
 
 ---
 
+### 3.1.5 Autentikasi Sesi & Kontrol Akses Berbasis Peran (`AuthService` & `SecurityMiddleware`)
+* **Hashing Password (`scryptSync` + Random Salt)**: Setiap password di-hash menggunakan `crypto.scryptSync` dengan 16-byte random salt (`salt:hash`) dan diverifikasi menggunakan `crypto.timingSafeEqual` (termasuk dummy scrypt saat username tidak ditemukan untuk mencegah *user enumeration* via timing).
+* **Stateless Token HS256**: Token ditandatangani dengan HMAC-SHA256 menggunakan `EnvironmentConfig.authSecret`, masa berlaku 8 jam, dan diverifikasi dengan `crypto.timingSafeEqual`.
+* **Brute-Force Shield**: Endpoint `POST /api/v1/auth/login` dibatasi maksimal **10 percobaan per menit per IP** (`SecurityMiddleware.authRateLimiter`).
+* **RBAC (Tech Lead vs Anggota)**:
+  * `requireAuth`: Wajib token valid pada seluruh endpoint mutasi (`POST/PUT/PATCH/DELETE`).
+  * `requireTechLead`: Endpoint administratif (tambah tugas, tambah anggota, hapus data dummy, reset demo, konfigurasi proyek) hanya dapat diakses oleh role `lead` (`@denoyey`).
+
+---
+
 ### 3.2 Proteksi SQL Injection (Tingkat Database)
 * **Ancaman**: Injeksi payload SQL (`' OR '1'='1`) melalui author username atau commit message palsu.
 * **Solusi Teknis (`repositories/*`)**:

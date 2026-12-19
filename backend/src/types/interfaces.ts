@@ -5,6 +5,7 @@
 
 export interface IMember {
   id: number;
+  project_id?: number;
   name: string;
   github_username: string;
   total_commits: number;
@@ -14,6 +15,7 @@ export interface IMember {
 
 export interface ITask {
   id: number;
+  project_id?: number;
   task_code: string;
   title: string;
   status: 'To Do' | 'In Progress' | 'Done';
@@ -23,6 +25,7 @@ export interface ITask {
 
 export interface IActivityLog {
   id: number;
+  project_id?: number;
   event_type: 'PUSH_EVENT' | 'TASK_COMPLETED' | 'TASK_UPDATED' | 'SYSTEM_ALERT';
   author: string;
   commit_message: string;

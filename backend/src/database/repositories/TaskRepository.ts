@@ -8,35 +8,40 @@ export class TaskRepository {
     this.db = DatabaseService.getInstance();
   }
 
-  public async findAll(): Promise<ITask[]> {
+  public async findAll(projectId: number = 1): Promise<ITask[]> {
     if (this.db.isConnected() && this.db.getPool()) {
       try {
         const [rows] = await this.db.getPool()!.query(
-          'SELECT id, task_code, title, status, assignee, updated_at FROM tasks ORDER BY id ASC'
+          'SELECT id, project_id, task_code, title, status, assignee, updated_at FROM tasks WHERE project_id = ? ORDER BY id ASC',
+          [projectId]
         );
         return rows as ITask[];
       } catch (err: any) {
         console.error('[TaskRepository] DB Query Error:', err.message);
       }
     }
-    return this.db.getMemoryTasks();
+    return this.db.getMemoryTasks().filter((t) => (t.project_id || 1) === projectId);
   }
 
-  public async findByCode(code: string): Promise<ITask | null> {
+  public async findByCode(code: string, projectId: number = 1): Promise<ITask | null> {
     const cleanCode = code.trim().toUpperCase();
 
     if (this.db.isConnected() && this.db.getPool()) {
       try {
         const [rows]: any = await this.db.getPool()!.query(
-          'SELECT * FROM tasks WHERE UPPER(task_code) = ? LIMIT 1',
-          [cleanCode]
+          'SELECT * FROM tasks WHERE UPPER(task_code) = ? AND project_id = ? LIMIT 1',
+          [cleanCode, projectId]
         );
         return rows.length > 0 ? (rows[0] as ITask) : null;
       } catch (err: any) {
         console.error('[TaskRepository] findByCode error:', err.message);
       }
     }
-    return this.db.getMemoryTasks().find((t) => t.task_code.toUpperCase() === cleanCode) || null;
+    return (
+      this.db
+        .getMemoryTasks()
+        .find((t) => t.task_code.toUpperCase() === cleanCode && (t.project_id || 1) === projectId) || null
+    );
   }
 
   public async findById(id: number): Promise<ITask | null> {
@@ -54,14 +59,18 @@ export class TaskRepository {
     return this.db.getMemoryTasks().find((t) => t.id === id) || null;
   }
 
-  public async updateStatus(code: string, newStatus: 'To Do' | 'In Progress' | 'Done'): Promise<boolean> {
+  public async updateStatus(
+    code: string,
+    newStatus: 'To Do' | 'In Progress' | 'Done',
+    projectId: number = 1
+  ): Promise<boolean> {
     const cleanCode = code.trim().toUpperCase();
 
     if (this.db.isConnected() && this.db.getPool()) {
       try {
         const [result]: any = await this.db.getPool()!.query(
-          'UPDATE tasks SET status = ? WHERE UPPER(task_code) = ?',
-          [newStatus, cleanCode]
+          'UPDATE tasks SET status = ? WHERE UPPER(task_code) = ? AND project_id = ?',
+          [newStatus, cleanCode, projectId]
         );
         return result.affectedRows > 0;
       } catch (err: any) {
@@ -69,7 +78,9 @@ export class TaskRepository {
       }
     }
 
-    const task = this.db.getMemoryTasks().find((t) => t.task_code.toUpperCase() === cleanCode);
+    const task = this.db
+      .getMemoryTasks()
+      .find((t) => t.task_code.toUpperCase() === cleanCode && (t.project_id || 1) === projectId);
     if (task) {
       task.status = newStatus;
       return true;
@@ -140,7 +151,9 @@ export class TaskRepository {
     title: string;
     assignee: string;
     status: 'To Do' | 'In Progress' | 'Done';
+    projectId?: number;
   }): Promise<ITask | null> {
+    const projectId = data.projectId || 1;
     const cleanCode = data.taskCode.trim().toUpperCase().replace(/^#/, '');
     const cleanTitle = data.title.trim();
     const cleanAssignee = data.assignee.trim().replace(/^@/, '');
@@ -148,22 +161,24 @@ export class TaskRepository {
     if (this.db.isConnected() && this.db.getPool()) {
       try {
         await this.db.getPool()!.query(
-          `INSERT INTO tasks (task_code, title, assignee, status)
-           VALUES (?, ?, ?, ?)
+          `INSERT INTO tasks (project_id, task_code, title, assignee, status)
+           VALUES (?, ?, ?, ?, ?)
            ON DUPLICATE KEY UPDATE
              title = VALUES(title),
              status = VALUES(status),
              assignee = VALUES(assignee)`,
-          [cleanCode, cleanTitle, cleanAssignee, data.status]
+          [projectId, cleanCode, cleanTitle, cleanAssignee, data.status]
         );
-        return this.findByCode(cleanCode);
+        return this.findByCode(cleanCode, projectId);
       } catch (err: any) {
         console.error('[TaskRepository] upsertTask error:', err.message);
         return null;
       }
     }
 
-    const existing = this.db.getMemoryTasks().find((t) => t.task_code.toUpperCase() === cleanCode);
+    const existing = this.db
+      .getMemoryTasks()
+      .find((t) => t.task_code.toUpperCase() === cleanCode && (t.project_id || 1) === projectId);
     if (existing) {
       existing.title = cleanTitle;
       existing.status = data.status;
@@ -173,6 +188,7 @@ export class TaskRepository {
 
     const newTask: ITask = {
       id: this.db.getMemoryTasks().length + 1,
+      project_id: projectId,
       task_code: cleanCode,
       title: cleanTitle,
       status: data.status,
@@ -182,7 +198,13 @@ export class TaskRepository {
     return newTask;
   }
 
-  public async createTask(taskCode: string, title: string, assignee: string, status: 'To Do' | 'In Progress' | 'Done' = 'In Progress'): Promise<ITask | null> {
+  public async createTask(
+    taskCode: string,
+    title: string,
+    assignee: string,
+    status: 'To Do' | 'In Progress' | 'Done' = 'In Progress',
+    projectId: number = 1
+  ): Promise<ITask | null> {
     const cleanCode = taskCode.trim().toUpperCase().replace(/^#/, '');
     const cleanTitle = title.trim();
     const cleanAssignee = assignee.trim().replace(/^@/, '');
@@ -190,11 +212,12 @@ export class TaskRepository {
     if (this.db.isConnected() && this.db.getPool()) {
       try {
         const [result]: any = await this.db.getPool()!.query(
-          'INSERT INTO tasks (task_code, title, assignee, status) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE title = VALUES(title), assignee = VALUES(assignee), status = VALUES(status)',
-          [cleanCode, cleanTitle, cleanAssignee, status]
+          'INSERT INTO tasks (project_id, task_code, title, assignee, status) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE title = VALUES(title), assignee = VALUES(assignee), status = VALUES(status)',
+          [projectId, cleanCode, cleanTitle, cleanAssignee, status]
         );
         return {
           id: result.insertId || 1,
+          project_id: projectId,
           task_code: cleanCode,
           title: cleanTitle,
           status,
@@ -208,6 +231,7 @@ export class TaskRepository {
 
     const newTask: ITask = {
       id: this.db.getMemoryTasks().length + 1,
+      project_id: projectId,
       task_code: cleanCode,
       title: cleanTitle,
       status,
