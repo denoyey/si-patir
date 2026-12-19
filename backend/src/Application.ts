@@ -11,11 +11,13 @@ import { SystemController } from './controllers/SystemController.js';
 import { ProjectController } from './controllers/ProjectController.js';
 import { AuthController } from './controllers/AuthController.js';
 import { GitHubIntegrationService } from './services/GitHubIntegrationService.js';
+import { ProjectRepository } from './database/repositories/ProjectRepository.js';
 
 export class Application {
   private app: Express;
   private server: HttpServer;
   private io: SocketServer;
+  private autoSyncTimer?: NodeJS.Timeout;
   private config: EnvironmentConfig;
   private db: DatabaseService;
 
@@ -229,9 +231,28 @@ export class Application {
 
     // Auto-sync real contributors from GitHub
     const githubService = new GitHubIntegrationService();
+    const projectRepo = new ProjectRepository();
     githubService.syncRealContributors().catch((e) => {
       console.warn('[Application] GitHub contributors sync notice:', e.message);
     });
+
+    // Background polling setiap 60 detik agar commit baru di GitHub otomatis masuk ke localhost
+    this.autoSyncTimer = setInterval(async () => {
+      try {
+        const activeProject = await projectRepo.findActive();
+        if (!activeProject) return;
+        const inserted = await githubService.syncRecentCommitsToLogs(
+          activeProject.id,
+          activeProject.github_repo
+        );
+        if (inserted > 0) {
+          this.io.emit('activity_update', {
+            type: 'PUSH_EVENT',
+            projectId: activeProject.id,
+          });
+        }
+      } catch {}
+    }, 60_000);
 
     this.server.listen(this.config.port, () => {
       console.log(`=======================================================`);
@@ -251,6 +272,10 @@ export class Application {
   }
 
   public async stop(): Promise<void> {
+    if (this.autoSyncTimer) {
+      clearInterval(this.autoSyncTimer);
+      this.autoSyncTimer = undefined;
+    }
     return new Promise((resolve) => {
       this.server.close(() => {
         console.log('[Application] Server gracefully stopped.');
