@@ -236,7 +236,7 @@ export class Application {
       console.warn('[Application] GitHub contributors sync notice:', e.message);
     });
 
-    // Background polling setiap 60 detik agar commit baru di GitHub otomatis masuk ke localhost
+    // Background polling setiap 20 detik agar commit baru di GitHub otomatis masuk ke localhost
     this.autoSyncTimer = setInterval(async () => {
       try {
         const activeProject = await projectRepo.findActive();
@@ -252,7 +252,7 @@ export class Application {
           });
         }
       } catch {}
-    }, 60_000);
+    }, 20_000);
 
     this.server.listen(this.config.port, () => {
       console.log(`=======================================================`);
