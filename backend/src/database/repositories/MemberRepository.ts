@@ -253,5 +253,69 @@ export class MemberRepository {
     this.db.getMemoryMembers().push(newMem);
     return newMem;
   }
+
+  public async findById(id: number): Promise<IMember | null> {
+    if (this.db.isConnected() && this.db.getPool()) {
+      try {
+        const [rows]: any = await this.db.getPool()!.query(
+          'SELECT id, project_id, name, github_username, total_commits, tasks_done, updated_at FROM members WHERE id = ? LIMIT 1',
+          [id]
+        );
+        return rows.length > 0 ? (rows[0] as IMember) : null;
+      } catch (err: any) {
+        console.error('[MemberRepository] findById error:', err.message);
+      }
+    }
+    return this.db.getMemoryMembers().find((m) => m.id === id) || null;
+  }
+
+  public async updateMember(
+    id: number,
+    data: { name?: string; github_username?: string }
+  ): Promise<IMember | null> {
+    const existing = await this.findById(id);
+    if (!existing) return null;
+
+    const cleanName = data.name !== undefined ? data.name.trim() : existing.name;
+    const cleanUser =
+      data.github_username !== undefined
+        ? data.github_username.trim().replace(/^@/, '')
+        : existing.github_username;
+
+    if (this.db.isConnected() && this.db.getPool()) {
+      try {
+        await this.db.getPool()!.query(
+          'UPDATE members SET name = ?, github_username = ? WHERE id = ?',
+          [cleanName, cleanUser, id]
+        );
+        return await this.findById(id);
+      } catch (err: any) {
+        console.error('[MemberRepository] updateMember error:', err.message);
+        return null;
+      }
+    }
+
+    existing.name = cleanName;
+    existing.github_username = cleanUser;
+    return existing;
+  }
+
+  public async deleteMember(id: number): Promise<boolean> {
+    if (this.db.isConnected() && this.db.getPool()) {
+      try {
+        const [res]: any = await this.db.getPool()!.query('DELETE FROM members WHERE id = ?', [id]);
+        return res.affectedRows > 0;
+      } catch (err: any) {
+        console.error('[MemberRepository] deleteMember error:', err.message);
+        return false;
+      }
+    }
+
+    const list = this.db.getMemoryMembers();
+    const idx = list.findIndex((m) => m.id === id);
+    if (idx === -1) return false;
+    list.splice(idx, 1);
+    return true;
+  }
 }
 

@@ -91,6 +91,94 @@ export class MemberController {
     }
   };
 
+  public updateMember = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const idParam = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const memberId = parseInt(idParam, 10);
+      if (isNaN(memberId)) {
+        res.status(400).json({ success: false, error: 'ID anggota tidak valid.' });
+        return;
+      }
+
+      const existing = await this.memberRepo.findById(memberId);
+      if (!existing) {
+        res.status(404).json({ success: false, error: 'Anggota tidak ditemukan.' });
+        return;
+      }
+
+      const { name, username, role, password } = req.body;
+      const updated = await this.memberRepo.updateMember(memberId, {
+        name: typeof name === 'string' && name.trim() ? name.trim() : existing.name,
+        github_username:
+          typeof username === 'string' && username.trim()
+            ? username.trim().replace(/^@/, '')
+            : existing.github_username,
+      });
+
+      if (!updated) {
+        res.status(500).json({ success: false, error: 'Gagal memperbarui data anggota.' });
+        return;
+      }
+
+      const safeRole: UserRole = role === 'lead' ? 'lead' : 'member';
+      const account = await this.authService.registerOrUpdateUser(
+        updated.github_username,
+        updated.name,
+        safeRole,
+        typeof password === 'string' && password.trim() ? password.trim() : undefined
+      );
+
+      res.status(200).json({
+        success: true,
+        message: `Data @${updated.github_username} berhasil diperbarui.`,
+        member: { ...updated, role: account.role },
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  };
+
+  public deleteMember = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const idParam = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const memberId = parseInt(idParam, 10);
+      if (isNaN(memberId)) {
+        res.status(400).json({ success: false, error: 'ID anggota tidak valid.' });
+        return;
+      }
+
+      const existing = await this.memberRepo.findById(memberId);
+      if (!existing) {
+        res.status(404).json({ success: false, error: 'Anggota tidak ditemukan.' });
+        return;
+      }
+
+      if (
+        req.authUser?.username &&
+        existing.github_username.toLowerCase() === req.authUser.username.toLowerCase()
+      ) {
+        res.status(400).json({
+          success: false,
+          error: 'Anda tidak dapat menghapus akun yang sedang aktif digunakan.',
+        });
+        return;
+      }
+
+      const deleted = await this.memberRepo.deleteMember(memberId);
+      if (!deleted) {
+        res.status(500).json({ success: false, error: 'Gagal menghapus anggota.' });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: `Anggota @${existing.github_username} berhasil dihapus.`,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  };
+
   public updateMemberRole = async (req: Request, res: Response): Promise<void> => {
     try {
       const usernameParam = Array.isArray(req.params.username) ? req.params.username[0] : req.params.username;

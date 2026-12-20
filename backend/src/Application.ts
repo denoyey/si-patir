@@ -174,6 +174,10 @@ export class Application {
 
     this.app.post('/api/v1/members', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.createMember);
     this.app.post('/api/members', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.createMember);
+    this.app.patch('/api/v1/members/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.updateMember);
+    this.app.patch('/api/members/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.updateMember);
+    this.app.delete('/api/v1/members/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.deleteMember);
+    this.app.delete('/api/members/:id', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.deleteMember);
     this.app.patch('/api/v1/members/:username/role', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.updateMemberRole);
     this.app.patch('/api/members/:username/role', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.updateMemberRole);
     this.app.post('/api/v1/members/sync-github', SecurityMiddleware.requireAuth, SecurityMiddleware.requireTechLead, memberController.syncFromGitHub);

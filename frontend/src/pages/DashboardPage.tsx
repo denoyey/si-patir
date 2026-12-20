@@ -146,6 +146,12 @@ export function DashboardPage() {
   const [newMemberRole, setNewMemberRole] = useState<'lead' | 'member'>('member');
   const [newMemberPassword, setNewMemberPassword] = useState('');
 
+  const [editingMember, setEditingMember] = useState<Member | null>(null);
+  const [editMemberName, setEditMemberName] = useState('');
+  const [editMemberUsername, setEditMemberUsername] = useState('');
+  const [editMemberRole, setEditMemberRole] = useState<'lead' | 'member'>('member');
+  const [editMemberPassword, setEditMemberPassword] = useState('');
+
   // Authenticated Developer Session State (Bearer Token)
   const [authToken, setAuthToken] = useState<string | null>(() => {
     try {
@@ -211,6 +217,7 @@ export function DashboardPage() {
     showAllLogsModal ||
     showSwitchUserModal ||
     Boolean(editingTask) ||
+    Boolean(editingMember) ||
     confirmDialog.isOpen;
 
   useBodyScrollLock(isAnyModalOpen);
@@ -707,6 +714,62 @@ export function DashboardPage() {
     } catch (err: any) {
       showToast('Gagal mengubah role', err.response?.data?.error || err.message, 'error');
     }
+  };
+
+  const handleOpenEditMember = (member: Member) => {
+    setEditingMember(member);
+    setEditMemberName(member.name);
+    setEditMemberUsername(member.github_username);
+    setEditMemberRole(member.role || 'member');
+    setEditMemberPassword('');
+  };
+
+  const handleSaveEditMember = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingMember || !isTechLead) return;
+    if (!editMemberName.trim() || !editMemberUsername.trim()) return;
+
+    try {
+      const res = await axios.patch(`/api/v1/members/${editingMember.id}`, {
+        name: editMemberName.trim(),
+        username: editMemberUsername.trim(),
+        role: editMemberRole,
+        password: editMemberPassword.trim() || undefined,
+      });
+      setEditingMember(null);
+      setEditMemberPassword('');
+      await refreshData();
+      showToast('Anggota diperbarui', res.data?.message || 'Perubahan anggota disimpan.');
+    } catch (err: any) {
+      showToast('Gagal memperbarui anggota', err.response?.data?.error || err.message, 'error');
+    }
+  };
+
+  const handleDeleteMember = (member: Member) => {
+    if (!isTechLead) return;
+    setConfirmDialog({
+      isOpen: true,
+      title: `Hapus @${member.github_username}?`,
+      description: `Anggota ${member.name} (@${member.github_username}) akan dihapus dari daftar kontribusi proyek ini.`,
+      confirmText: 'Hapus',
+      cancelText: 'Batal',
+      variant: 'danger',
+      onConfirm: async () => {
+        setConfirmDialog((prev) => ({ ...prev, isLoading: true }));
+        try {
+          const res = await axios.delete(`/api/v1/members/${member.id}`);
+          setConfirmDialog((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+          if (selectedAssignee?.toLowerCase() === member.github_username.toLowerCase()) {
+            setSelectedAssignee(null);
+          }
+          await refreshData();
+          showToast('Anggota dihapus', res.data?.message || `@${member.github_username} telah dihapus.`);
+        } catch (err: any) {
+          setConfirmDialog((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+          showToast('Gagal menghapus anggota', err.response?.data?.error || err.message, 'error');
+        }
+      },
+    });
   };
 
   if (isAuthChecking) {
@@ -1230,6 +1293,11 @@ export function DashboardPage() {
                       <th className="hidden md:table-cell py-2.5 px-4 text-right font-medium">
                         Status
                       </th>
+                      {isTechLead && (
+                        <th className="py-2.5 px-2 sm:px-4 text-right font-medium">
+                          Aksi
+                        </th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800/60">
@@ -1318,6 +1386,43 @@ export function DashboardPage() {
                               </span>
                             )}
                           </td>
+                          {isTechLead && (
+                            <td className="py-2.5 px-2 sm:px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-0.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    engine.animateButtonPress(e.currentTarget);
+                                    handleOpenEditMember(member);
+                                  }}
+                                  className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                                  title={`Edit anggota @${member.github_username}`}
+                                  aria-label={`Edit anggota ${member.github_username}`}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={member.github_username.toLowerCase() === currentUser.toLowerCase()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    engine.animateButtonPress(e.currentTarget);
+                                    handleDeleteMember(member);
+                                  }}
+                                  className="p-1.5 rounded-md text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                                  title={
+                                    member.github_username.toLowerCase() === currentUser.toLowerCase()
+                                      ? 'Tidak dapat menghapus akun yang sedang aktif'
+                                      : `Hapus anggota @${member.github_username}`
+                                  }
+                                  aria-label={`Hapus anggota ${member.github_username}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -2042,6 +2147,118 @@ export function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => setShowAddMemberModal(false)}
+                  className="h-9 px-3.5 rounded-md bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white active:scale-95 transition cursor-pointer touch-manipulation text-xs font-medium"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="h-9 px-4 rounded-md bg-blue-600 text-white font-semibold hover:bg-blue-500 active:bg-blue-700 active:scale-95 transition cursor-pointer touch-manipulation text-xs shadow-xs"
+                >
+                  Simpan
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL EDIT ANGGOTA TIM (KHUSUS TECH LEAD) */}
+      {editingMember && (
+        <div
+          data-lenis-prevent
+          onWheel={(e) => {
+            if (e.target === e.currentTarget) e.preventDefault();
+          }}
+          onTouchMove={(e) => {
+            if (e.target === e.currentTarget) e.preventDefault();
+          }}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-none flex items-center justify-center p-3 sm:p-4 overscroll-contain animate-in fade-in duration-150"
+        >
+          <div
+            data-lenis-prevent
+            className="bg-white dark:bg-[#111521] border border-zinc-200 dark:border-zinc-800 rounded-lg p-5 w-full max-w-md shadow-2xl overflow-y-auto max-h-[90vh] touch-scroll overscroll-contain"
+          >
+            <div className="flex items-start justify-between pb-3 border-b border-zinc-200 dark:border-zinc-800">
+              <div>
+                <h3 className="text-base font-bold text-zinc-900 dark:text-white">
+                  Edit Anggota Tim
+                </h3>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 font-mono">
+                  @{editingMember.github_username}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingMember(null)}
+                className="text-zinc-400 hover:text-zinc-700 dark:hover:text-white p-1.5 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                aria-label="Tutup modal edit anggota"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditMember} className="space-y-3.5 mt-4 text-xs">
+              <div>
+                <label htmlFor="edit-member-name" className="block text-zinc-600 dark:text-zinc-400 mb-1">
+                  Nama
+                </label>
+                <input
+                  id="edit-member-name"
+                  type="text"
+                  required
+                  value={editMemberName}
+                  onChange={(e) => setEditMemberName(e.target.value)}
+                  className="w-full h-9 px-3 bg-zinc-50 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white text-base sm:text-xs focus:outline-hidden focus:border-blue-500 transition"
+                />
+              </div>
+              <div>
+                <label htmlFor="edit-member-username" className="block text-zinc-600 dark:text-zinc-400 mb-1">
+                  Username GitHub
+                </label>
+                <input
+                  id="edit-member-username"
+                  type="text"
+                  required
+                  value={editMemberUsername}
+                  onChange={(e) => setEditMemberUsername(e.target.value)}
+                  className="w-full h-9 px-3 bg-zinc-50 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white font-mono text-base sm:text-xs focus:outline-hidden focus:border-blue-500 transition"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="edit-member-role" className="block text-zinc-600 dark:text-zinc-400 mb-1">
+                    Role
+                  </label>
+                  <select
+                    id="edit-member-role"
+                    value={editMemberRole}
+                    onChange={(e) => setEditMemberRole(e.target.value as 'lead' | 'member')}
+                    className="w-full h-9 px-2.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white text-base sm:text-xs focus:outline-hidden focus:border-blue-500 transition cursor-pointer"
+                  >
+                    <option value="member">Member</option>
+                    <option value="lead">Tech Lead</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="edit-member-password" className="block text-zinc-600 dark:text-zinc-400 mb-1">
+                    Password Baru (Opsional)
+                  </label>
+                  <input
+                    id="edit-member-password"
+                    type="password"
+                    placeholder="Kosongkan jika tetap"
+                    value={editMemberPassword}
+                    onChange={(e) => setEditMemberPassword(e.target.value)}
+                    autoComplete="new-password"
+                    className="w-full h-9 px-3 bg-zinc-50 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white text-base sm:text-xs focus:outline-hidden focus:border-blue-500 transition"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingMember(null)}
                   className="h-9 px-3.5 rounded-md bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white active:scale-95 transition cursor-pointer touch-manipulation text-xs font-medium"
                 >
                   Batal
