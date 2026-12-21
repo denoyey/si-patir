@@ -3,7 +3,7 @@
 # 🚀 SI-PATIR
 ### **Sistem Integrasi Pemantau Aktivitas Tugas & Informasi Repositori (DevOps Lite)**
 
-Platform automasi dan monitoring terpadu yang menghubungkan alur kerja **GitHub Webhook**, notifikasi **Discord Webhook**, dan **State Engine Tugas** ke dalam satu dashboard rekayasa berbasis **WebSocket Real-time** dan basis data **MySQL**...
+Platform automasi dan monitoring terpadu yang menghubungkan alur kerja **GitHub Webhook**, notifikasi **Discord Webhook**, dan **State Engine Tugas** ke dalam satu dashboard rekayasa berbasis **WebSocket Real-time** dan basis data **MySQL**.
 ...
 [![Version](https://img.shields.io/badge/Release-v2.2.0-6366F1?style=flat-square&logo=git&logoColor=white)](https://github.com/denoyey/si-patir/releases/tag/v2.2.0)
 [![Node.js](https://img.shields.io/badge/Node.js-v20+-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
